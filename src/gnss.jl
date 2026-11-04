@@ -95,8 +95,8 @@ Abstract supertype for the BDS-3 B-CNAV navigation messages: B-CNAV1
 
 What the three messages share — and the legacy D1/D2 message (`BeiDouDNAVData`,
 on B1I/B3I) does not — is the quasi-Keplerian ephemeris broadcast as `ΔA` off a
-`sat_type`-selected reference semi-major axis with an outright `Ω̇`, the
-broadcast `sat_type` orbit class itself ([`get_orbit_class`](@ref) dispatches on
+`SatType`-selected reference semi-major axis with an outright `Ω̇`, the
+broadcast `SatType` orbit class itself ([`get_orbit_class`](@ref) dispatches on
 this type), and the BDGIM ionospheric coefficient set. The BeiDou counterpart
 of [`AbstractGPSCNAVData`](@ref).
 """
@@ -283,7 +283,7 @@ can be checked together without a separate `nothing` guard.
 
       - **Ephemeris freshness.** Only presence is checked, not age. The decoder
         has no notion of "now", so the consumer must still reject ephemerides
-        outside their fit interval (`fit_interval` / `t_0e` age).
+        outside their fit interval (`fit_interval` / ephemeris reference-epoch age).
 
       - **Second-order corrections.** Klobuchar / BDGIM ionosphere and UTC
         parameters are intentionally excluded: they are broadcast far less
@@ -292,20 +292,19 @@ can be checked together without a separate `nothing` guard.
         (`T_GD`, `ISC_*`) split on one question — *does this signal's own
         correction ride in the block the gate already waits for?*
 
-        Where it does, it is required, because it is a metre-scale bias rather
-        than a refinement and costs nothing to wait for. BeiDou B1C's
-        `T_GD_B1Cp` and `ISC_B1Cd` are in the same CRC-protected subframe 2 as
-        the ephemeris and clock, B2b's `T_GD_B2bI` is in the same MT30 as the
-        clock, and B1I/B3I's `T_GD1` is in the same D1 subframe 1 / D2 page 1
-        as the clock, so all are gated on here.
+        Where it does, it is required, because it is a metre-scale bias rather than a
+        refinement and costs nothing to wait for. BeiDou B1C's `T_GDB1Cp` and `ISC_B1Cd` are
+        in the same CRC-protected subframe 2 as the ephemeris and clock, B2b's `T_GDB2bI` is
+        in the same MT30 as the clock, and B1I/B3I's `T_GD1` is in the same D1 subframe 1 /
+        D2 page 1 as the clock, so all are gated on here.
 
-        Where it does not, it is excluded, because requiring it would mean
-        waiting for a message the ICD declines to schedule: BeiDou B2a's
-        `T_GD_B2ap` / `ISC_B2ad` are in MT30 alone while the clock is in
-        MT30-34, and the GPS CNAV `T_GD` and `ISC_*` likewise arrive on their
+        Where it does not, it is excluded, because requiring it would mean waiting for a
+        message the ICD declines to schedule: BeiDou B2a's `T_GDB2ap` / `ISC_B2ad` are in
+        MT30 alone while the clock is in MT30-34, and the GPS CNAV `T_GD` and `ISC_*`
+        likewise arrive on their
         own cadence.
 
-        Corrections for a band this decoder is not on — B1C's `T_GD_B2ap`,
+        Corrections for a band this decoder is not on — B1C's `T_GDB2ap`,
         B1I/B3I's `T_GD2` (there is no B2I signal here to range on, and none
         planned), the GPS `ISC_L5Q5` on an L1 fix — are never required either
         way. Such a field is still decoded and published; it is only this
@@ -445,7 +444,7 @@ rarely enough that `GNSSDecoder.geostationary_orbit` costs nothing.
   - `medium_earth_orbit`: MEO
 
 The integer values are this package's own; nothing here relies on them matching
-any ICD's encoding, and BeiDou's 2-bit `sat_type` (1 GEO / 2 IGSO / 3 MEO) is
+any ICD's encoding, and BeiDou's 2-bit `SatType` (1 GEO / 2 IGSO / 3 MEO) is
 mapped across explicitly.
 """
 @enum OrbitClass begin
@@ -465,7 +464,7 @@ Answered from whichever source the signal actually has:
   - **GPS and Galileo** — [`medium_earth_orbit`](@ref OrbitClass) for every
     satellite. Both constellations are MEO-only by design, so this needs no
     decoded data and is available before the first subframe.
-  - **BeiDou B1C, B2a, B2b** — from the broadcast `sat_type` field of the
+  - **BeiDou B1C, B2a, B2b** — from the broadcast `SatType` field of the
     satellite's own Ephemeris I block (1 GEO / 2 IGSO / 3 MEO, reserved 0;
     Table 7-6 of each ICD). `nothing` until that block has been decoded and
     promoted, and `nothing` for the reserved code — the same screen
@@ -694,11 +693,10 @@ signal can fail to have one:
     which one is on the air is the satellite's choice, while Galileo's is
     GPS-only by definition and BeiDou B1C keys a set per system.
 
-The ICDs' "not available" sentinels are screened here, so a returned offset is
-always a real one: a GPS/BeiDou `GNSS_ID`/`GGTO_ID` of 0 means "no offset in
-this message" (IS-GPS-800 Table 6.2-7, BDS-SIS-ICD-B1C §7.13.1), and Galileo
-marks an absent GGTO by setting all four fields to all ones (§5.1.8, handled at
-decode by `galileo_ggto`).
+The ICDs' "not available" sentinels are screened here, so a returned offset is always a real
+one: a GPS `GGTO_ID` or BeiDou `GNSS_ID` of 0 means "no offset in this message" (IS-GPS-800
+Table 6.2-7, BDS-SIS-ICD-B1C §7.13.1), and Galileo marks an absent GGTO by setting all four
+fields to all ones (§5.1.8, handled at decode by `galileo_ggto`).
 
 GLONASS offsets are decoded and published as fields, but cannot be asked for
 here: `GNSSSignals` defines no GLONASS `TimeSystem`, this package decodes no

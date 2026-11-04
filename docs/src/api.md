@@ -147,7 +147,7 @@ now = tow + state.num_bits_since_time_reference / get_bit_rate(state)
 
 `get_time_offset` folds away the five shapes the same quantity is broadcast in —
 Galileo's two-term GPS-only GGTO, the GPS CNAV and CNAV-2 GGTOs tagged by a
-`GNSS_ID`/`GGTO_ID` code, BeiDou B2a/B2b's single tagged BGTO set, B1C's set
+`GGTO_ID` code, BeiDou B2a/B2b's single tagged BGTO set, B1C's set
 keyed per system, and D1/D2's three epochless pairs named per system — including
 each ICD's "not available" sentinel:
 
