@@ -36,8 +36,7 @@ differ per signal and stay on the concrete types.
 
 Not every Galileo signal carries an ephemeris: `GalileoE6BData` holds HAS corrections *to*
 another signal's navigation data and has no orbital fields. The ephemeris and clock
-completeness checks therefore live one level down, on
-[`AbstractGalileoEphemerisData`](@ref).
+completeness checks therefore live on the internal `AbstractGalileoEphemerisData`.
 """
 abstract type AbstractGalileoData <: AbstractGNSSData end
 
@@ -107,6 +106,21 @@ tables, ...) that `raw_data` and `data` reference, preallocated in the cache's
 it returns shares them with the state passed in, so use the returned value as *the* live
 state and drop the earlier one. Take a [`copy`](@ref Base.copy(::GNSSDecoderState)) for a
 snapshot.
+
+`prn`, `raw_data`, `data`, `num_bits_since_time_reference` and `is_polarity_inverted`
+are API: a receiver reads them, and [`get_decoded_time_of_week`](@ref) dates the latest
+bit from the counter and the validated time of week. A tracking loop that counts bits
+itself may move the counter with
+`GNSSDecoderState(state; num_bits_since_time_reference = n)`. `constants` and `cache` are
+internal.
+
+A decoder can also start from navigation data known beforehand, such as a test fixture or
+stored ephemerides: build the data container with its keyword constructor, setting only
+its ICD fields, e.g. `GPSLNAVData(; TOW, t_oe, …)`, and insert it with
+`GNSSDecoderState(GNSSDecoderState(signal, prn); raw_data = d, data = d)`. The decoder's
+own bookkeeping fields, such as the counter readings and page counts, keep their defaults.
+[`decode!`](@ref) writes into the containers it is handed, so hand it ones nothing else
+holds.
 
 # Construction
 
@@ -295,7 +309,6 @@ has_positioning_data(state::GNSSDecoderState) =
 
 """
     get_signal_type(state::GNSSDecoderState) -> Type{<:AbstractGNSSSignal}
-    get_signal_type(constants::AbstractGNSSConstants) -> Type{<:AbstractGNSSSignal}
 
 The GNSSSignals signal type whose navigation message a decoder demodulates, e.g.
 `GPSL1CA` for a [`GPSL1CADecoderState`](@ref). The single mapping from this package's
@@ -307,10 +320,9 @@ Returns the *type*, not an instance: constructing a signal builds its spreading 
 and SIMD lookup table, which a symbol-domain decoder never needs. As a type it folds to a
 compile-time constant, so forwarded accessors cost nothing at run time.
 
-Stated per signal file and dispatched on the constants type rather than the data type,
-since only the constants tell apart decoders sharing a data container: GPS L5-I and L2C-M
-both decode into `GPSCNAVData` but are distinct signals (`GPSCNAVConstants{:GPSL5I}` vs
-`GPSCNAVConstants{:GPSL2CM}`).
+Each signal states it for its own decoder, so decoders sharing a data container still
+answer their own signal: GPS L5-I and L2C-M both decode into `GPSCNAVData` and report
+`GPSL5I` and `GPSL2CM`.
 
 The mapping names the data-bearing component of a signal pair: `GPSL2CM` (not the `GPSL2CL`
 pilot), `GalileoE5aI` (not `GalileoE5aQ`). Replica variants map to the same canonical type:

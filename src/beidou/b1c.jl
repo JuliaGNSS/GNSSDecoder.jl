@@ -671,7 +671,7 @@ The BDT-to-`target` offset from subframe 3 page type 3, or `nothing` when this s
 has not broadcast one for `target`.
 
 B1C keys its offsets by system: each set is filed under its `GNSS_ID` in `data.bgtos`
-(see [`BeiDouB1CBGTO`](@ref)) rather than overwriting the last,
+(see [`BeiDouB1CBGTO`](@ref GNSSDecoder.BeiDouB1CBGTO)) rather than overwriting the last,
 so every system ever broadcast stays answerable. Sets with `GNSS_ID == 0` ("not
 available", §7.13.1) are dropped at decode.
 """
