@@ -6,7 +6,7 @@
 [![codecov](https://codecov.io/gh/JuliaGNSS/GNSSDecoder.jl/branch/master/graph/badge.svg)](https://codecov.io/gh/JuliaGNSS/GNSSDecoder.jl)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Decodes various GNSS satellite signals from soft symbols (`Float32`: sign =
+Decodes various GNSS satellite signals from soft bits (`Float32`: sign =
 bit decision, magnitude = confidence) as produced by a tracking loop such as
 `Tracking.jl` (feed `get_soft_bits`). By convention positive ⇒ bit 0 and
 negative ⇒ bit 1, but this is only a convention: the decoder resolves the 180°
@@ -18,7 +18,7 @@ Currently implemented:
  * GPS L1C-D (CNAV-2)
  * GPS L2C (CNAV)
  * GPS L5I (CNAV)
- * Galileo E1B (I/NAV), including the BOC(1,1) approximation
+ * Galileo E1B (I/NAV), from either the default BOC(1,1) or full CBOC replica
  * Galileo E5b (I/NAV)
  * Galileo E5a (F/NAV)
  * Galileo E6B (C/NAV — the High Accuracy Service corrections)
@@ -41,14 +41,14 @@ pkg> add GNSSDecoder
 using GNSSDecoder
 
 state = GPSL1CADecoderState(25)   # every buffer is allocated here, once
-for chunk in soft_symbol_chunks   # e.g. `get_soft_bits` from Tracking.jl
+for chunk in soft_bit_chunks   # e.g. `get_soft_bits` from Tracking.jl
     state = decode!(state, chunk, length(chunk))
 end
 is_decoding_completed_for_positioning(state) && is_sat_healthy(state)
 ```
 
 `decode!` allocates nothing: it **overwrites** the buffers the decoder state
-was constructed with (soft-symbol buffer, FEC scratch, the almanac stores and
+was constructed with (soft-bit buffer, FEC scratch, the almanac stores and
 other containers behind `state.raw_data` and `state.data`). Always continue
 with the state it returns and do not keep using the old one — take a
 `copy(state)` if you need a snapshot.

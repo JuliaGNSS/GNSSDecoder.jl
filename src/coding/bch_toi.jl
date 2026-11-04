@@ -127,7 +127,7 @@ Pack 52 hard-decision symbols (any iterable of `Bool`-castable values, e.g.
 the first symbol at bit 0. Errors if `length(bits) != 52`.
 
 This is the encoder-side and test-side packer. The receiver never reaches it:
-`try_sync` hard-slices its two windows straight off the soft-symbol deque with
+`try_sync` hard-slices its two windows straight off the soft-bit deque with
 `pack_bits_lsb_first` (`src/gnss.jl`), which produces the same bit order without
 materialising the 52 symbols first.
 """

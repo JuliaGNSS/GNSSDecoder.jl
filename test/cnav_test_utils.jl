@@ -134,7 +134,7 @@ end
 """
     cnav_allocation_stream(messages) -> Vector{Float32}
 
-Soft-symbol stream for the `decode!` allocation tests: the recording's
+Soft-bit stream for the `decode!` allocation tests: the recording's
 `messages` (every message type the simulator emits, 10-15 and 30-37), then a
 synthetic message type 40 and one more message type 10 whose preamble lets the
 message type 40 sync, all FEC-encoded continuously.

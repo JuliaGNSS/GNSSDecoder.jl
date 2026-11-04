@@ -79,7 +79,7 @@ galileo_page_symbols(info::Vector{Bool}, pattern, columns::Int) = vcat(
 """
     galileo_symbol_stream(parts, sync, columns) -> Vector{Float32}
 
-Concatenate page parts into one on-air soft-symbol stream, then append a trailing
+Concatenate page parts into one on-air soft-bit stream, then append a trailing
 sync pattern so the final part's sync window is closed by the next page's sync —
 which is what every Galileo decoder's both-ends preamble match requires.
 """

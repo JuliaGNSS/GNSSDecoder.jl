@@ -12,7 +12,7 @@ using GNSSDecoder: crc24q
 # The capture provides decoded pages, not raw E5a-I symbols, so the test
 # *re-encodes* each page through the transmit FEC chain (rate-1/2 K=7 NSC
 # convolutional code with G2 inverted, 61×8 block interleave, 12-symbol sync
-# prefix) to synthesise the on-air soft-symbol stream, then drives the full
+# prefix) to synthesise the on-air soft-bit stream, then drives the full
 # `decode` path (sync → deinterleave → Viterbi → CRC → parse). The re-encoder is
 # verified to round-trip against the decoder, and — critically — the decoded
 # field values are compared against the *independent* Spirent ground truth, so a
@@ -52,7 +52,7 @@ function e5a_page_to_symbols(page244::UInt256)
     galileo_page_symbols(info_vec, GALILEO_E5A_SYNC, 61)
 end
 
-# Concatenate the given pages into a soft-symbol stream, plus a trailing sync so
+# Concatenate the given pages into a soft-bit stream, plus a trailing sync so
 # the final page's window is closed by the next page-sync pattern.
 function e5a_symbol_stream(pages)
     sync = galileo_sync_symbols(GALILEO_E5A_SYNC)
@@ -76,7 +76,7 @@ end
 
     # F/NAV rides on the E5a-I (data) component; dispatch from the GNSSSignals
     # system type must match the direct constructor.
-    @test GalileoE5aDecoderState(21) == GNSSDecoderState(GNSSSignals.GalileoE5aI(), 21)
+    @test GalileoE5aDecoderState(21) == GNSSDecoderState(GalileoE5aI(), 21)
 end
 
 @testset "Galileo E5a FEC round-trip" begin

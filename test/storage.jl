@@ -1,4 +1,3 @@
-using Test, GNSSDecoder, Dictionaries
 using GNSSDecoder:
     writable_container,
     overwrite!,
@@ -149,10 +148,10 @@ using GNSSDecoder:
 
         # `copy` of a decoder state shares nothing mutable with the original.
         state = GPSL1CADecoderState(1)
-        GNSSDecoder.push_soft_symbol!(state, 1.0f0)
+        GNSSDecoder.push_soft_bit!(state, 1.0f0)
         copied = copy(state)
         @test copied == state
-        GNSSDecoder.push_soft_symbol!(copied, -1.0f0)
+        GNSSDecoder.push_soft_bit!(copied, -1.0f0)
         @test GNSSDecoder.num_bits_buffered(state) == 1
         @test GNSSDecoder.num_bits_buffered(copied) == 2
         @test copied.cache.storage.raw.almanacs !== state.cache.storage.raw.almanacs
