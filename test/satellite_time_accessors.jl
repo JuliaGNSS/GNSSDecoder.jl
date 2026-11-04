@@ -47,10 +47,8 @@ using GNSSDecoder: geostationary_orbit, inclined_geosynchronous_orbit, medium_ea
             @test get_orbit_class(state) === medium_earth_orbit
         end
 
-        # B1I/B3I: the ICD's GEO PRN partition, and nothing finer. This is the
-        # fact `PositionVelocityTime.jl` used to infer from the 500 bps D2
-        # symbol rate — the two must agree, since the rate is chosen from the
-        # same partition.
+        # B1I/B3I: the ICD's GEO PRN partition, and nothing finer. The 500 bps D2
+        # symbol rate is chosen from the same partition, so the two must agree.
         for prn in (1, 5, 59, 63)
             state = BeiDouB1IDecoderState(prn)
             @test get_orbit_class(state) === geostationary_orbit
