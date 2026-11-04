@@ -25,10 +25,10 @@ const BEIDOU_EARTH_ROTATION_RATE = 7.2921150e-5 # Earth rotation rate of BDCS (r
 # 2-bit field encodes 1 = GEO, 2 = IGSO, 3 = MEO and reserves 0 (Table 7-6 of
 # the B1C, B2a, and B2b ICDs).
 #
-# This gates positioning, because `sat_type` is what selects the reference the
+# This gates positioning, because `SatType` is what selects the reference the
 # broadcast ephemeris is expressed against: `A = A_ref + ΔA` with
 # `A_ref = 27 906 100 m` for MEO and `42 162 200 m` for IGSO/GEO, and
-# `i = i_ref + δi` in the almanacs. A satellite broadcasting the reserved code
+# `i = i_ref + δ_i` in the almanacs. A satellite broadcasting the reserved code
 # leaves its own semi-major axis unknowable — the two references differ by
 # 14 256 100 m — so it must not be used rather than be positioned against a
 # guessed orbit class. B1I and B3I are unaffected: D1/D2 NAV broadcasts `sqrt_A`
@@ -55,20 +55,20 @@ and F/NAV decoders. Each block is complete in itself and keyed by `PRN_a` in
 the per-signal data containers.
 
 Reference value to apply (ICD notes to the midi-almanac tables): inclination
-is `i = i_ref + δi` with `i_ref = 0.30π rad` (54°) for MEO/IGSO satellites and
-`i_ref = 0.0` for GEO satellites, selected by `sat_type`. Semi-circle fields
+is `i = i_ref + δ_i` with `i_ref = 0.30π rad` (54°) for MEO/IGSO satellites and
+`i_ref = 0.0` for GEO satellites, selected by `SatType`. Semi-circle fields
 are converted to radians on decode.
 
 # Fields
 
   - `PRN_a::Int`: Almanac satellite PRN (1-63; a zero PRN marks an empty
     block and is never stored).
-  - `sat_type::Int`: Satellite orbit type (2 bits: 1 = GEO, 2 = IGSO,
+  - `SatType::Int`: Satellite orbit type (2 bits: 1 = GEO, 2 = IGSO,
     3 = MEO, 0 reserved).
   - `WN_a::Int`: Almanac reference week number (BDT week).
-  - `t_0a::Int`: Almanac reference time of week (seconds, LSB 2¹²).
+  - `t_oa::Int`: Almanac reference time of week (seconds, LSB 2¹²).
   - `e::Float64`: Eccentricity (dimensionless).
-  - `δi::Float64`: Inclination delta from the `sat_type` reference (rad).
+  - `δ_i::Float64`: Inclination delta from the `SatType` reference (rad).
   - `sqrt_A::Float64`: Square root of the semi-major axis (√m).
   - `Ω_0::Float64`: Longitude of ascending node at weekly epoch (rad).
   - `Ω_dot::Float64`: Rate of right ascension (rad/s).
@@ -78,7 +78,7 @@ are converted to radians on decode.
     The midi-almanac terms are the one BeiDou clock pair the ICDs already spell
     `af0`/`af1` (B2b-1.0 Table 7-11, B1C/B2a-1.0 Table 7-13) — unlike the
     clock-correction block, which they write `a_0`/`a_1`/`a_2`.
-  - `health::Int`: Raw 8-bit satellite health word (BDS-SIS-ICD-B2b-1.0
+  - `Health::Int`: Raw 8-bit satellite Health word (BDS-SIS-ICD-B2b-1.0
     Table 7-12, the fullest definition: bit 8 (MSB) = satellite clock,
     bit 7 = B1C signal, bit 6 = B2a signal, bit 5 = B2b_I signal, bits 4-1
     reserved; 0 = healthy. The earlier B1C/B2a ICDs' Table 7-14 defines the
@@ -86,11 +86,11 @@ are converted to radians on decode.
 """
 Base.@kwdef struct BeiDouMidiAlmanac
     PRN_a::Int
-    sat_type::Int
+    SatType::Int
     WN_a::Int
-    t_0a::Int
+    t_oa::Int
     e::Float64
-    δi::Float64
+    δ_i::Float64
     sqrt_A::Float64
     Ω_0::Float64
     Ω_dot::Float64
@@ -98,7 +98,7 @@ Base.@kwdef struct BeiDouMidiAlmanac
     M_0::Float64
     a_f0::Float64
     a_f1::Float64
-    health::Int
+    Health::Int
 end
 
 """
@@ -118,34 +118,34 @@ it in the carrying page/message is copied into every record, so each record
 is complete in itself and keyed by `PRN_a` in the per-signal data containers.
 
 Reference values to apply (ICD notes to the reduced-almanac tables):
-`A = A_ref + δA` with `A_ref = 27 906 100 m` (MEO) or `42 162 200 m`
-(IGSO/GEO) selected by `sat_type`; `Φ₀ = M₀ + ω` relative to `e = 0` and
-`δi = 0` with `i = 55°` (MEO/IGSO) or `i = 0°` (GEO). The user algorithm is
+`A = A_ref + δ_A` with `A_ref = 27 906 100 m` (MEO) or `42 162 200 m`
+(IGSO/GEO) selected by `SatType`; `Φ₀ = M₀ + ω` relative to `e = 0` and
+`δ_i = 0` with `i = 55°` (MEO/IGSO) or `i = 0°` (GEO). The user algorithm is
 the midi almanac's with the missing parameters set to zero.
 
 # Fields
 
   - `PRN_a::Int`: Almanac satellite PRN (1-63; a zero PRN marks an empty
     block and is never stored).
-  - `sat_type::Int`: Satellite orbit type (2 bits: 1 = GEO, 2 = IGSO,
+  - `SatType::Int`: Satellite orbit type (2 bits: 1 = GEO, 2 = IGSO,
     3 = MEO, 0 reserved).
   - `WN_a::Int`: Almanac reference week number (from the carrying page/message).
-  - `t_0a::Int`: Almanac reference time of week (seconds, from the carrying page/message).
-  - `δA::Float64`: Semi-major-axis correction to the `sat_type` reference (m).
+  - `t_oa::Int`: Almanac reference time of week (seconds, from the carrying page/message).
+  - `δ_A::Float64`: Semi-major-axis correction to the `SatType` reference (m).
   - `Ω_0::Float64`: Longitude of ascending node at weekly epoch (rad).
   - `Φ_0::Float64`: Argument of latitude at reference time, `M₀ + ω` (rad).
-  - `health::Int`: Raw 8-bit satellite health word (same layout as
+  - `Health::Int`: Raw 8-bit satellite Health word (same layout as
     [`BeiDouMidiAlmanac`](@ref)'s).
 """
 Base.@kwdef struct BeiDouReducedAlmanac
     PRN_a::Int
-    sat_type::Int
+    SatType::Int
     WN_a::Int
-    t_0a::Int
-    δA::Float64
+    t_oa::Int
+    δ_A::Float64
     Ω_0::Float64
     Φ_0::Float64
-    health::Int
+    Health::Int
 end
 
 # ---- Shared B-CNAV data blocks ----------------------------------------------
@@ -177,10 +177,10 @@ Clock correction block, 69 bits: `t_oc`(11, LSB 300 s), `a_0`(25, 2⁻³⁴ s),
 Table 7-5.
 """
 beidou_clock_block(word::Unsigned, word_length::Int, start::Int) = (;
-    t_0c = Int64(get_bits(word, word_length, start, 11)) * 300,
-    a_f0 = get_twos_complement_num(word, word_length, start + 11, 25) * 2.0^-34,
-    a_f1 = get_twos_complement_num(word, word_length, start + 36, 22) * 2.0^-50,
-    a_f2 = get_twos_complement_num(word, word_length, start + 58, 11) * 2.0^-66,
+    t_oc = Int64(get_bits(word, word_length, start, 11)) * 300,
+    a_0 = get_twos_complement_num(word, word_length, start + 11, 25) * 2.0^-34,
+    a_1 = get_twos_complement_num(word, word_length, start + 36, 22) * 2.0^-50,
+    a_2 = get_twos_complement_num(word, word_length, start + 58, 11) * 2.0^-66,
 )
 
 """
@@ -214,20 +214,20 @@ are unsigned, `α₂` and `α₆`…`α₉` are two's complement, and `α₅` ca
 *negative* scale factor −2⁻³.
 """
 beidou_bdgim_block(word::Unsigned, word_length::Int, start::Int) = (;
-    α_bdgim_1 = Int64(get_bits(word, word_length, start, 10)) * 2.0^-3,
-    α_bdgim_2 = get_twos_complement_num(word, word_length, start + 10, 8) * 2.0^-3,
-    α_bdgim_3 = Int64(get_bits(word, word_length, start + 18, 8)) * 2.0^-3,
-    α_bdgim_4 = Int64(get_bits(word, word_length, start + 26, 8)) * 2.0^-3,
-    α_bdgim_5 = Int64(get_bits(word, word_length, start + 34, 8)) * -(2.0^-3),
-    α_bdgim_6 = get_twos_complement_num(word, word_length, start + 42, 8) * 2.0^-3,
-    α_bdgim_7 = get_twos_complement_num(word, word_length, start + 50, 8) * 2.0^-3,
-    α_bdgim_8 = get_twos_complement_num(word, word_length, start + 58, 8) * 2.0^-3,
-    α_bdgim_9 = get_twos_complement_num(word, word_length, start + 66, 8) * 2.0^-3,
+    α_1 = Int64(get_bits(word, word_length, start, 10)) * 2.0^-3,
+    α_2 = get_twos_complement_num(word, word_length, start + 10, 8) * 2.0^-3,
+    α_3 = Int64(get_bits(word, word_length, start + 18, 8)) * 2.0^-3,
+    α_4 = Int64(get_bits(word, word_length, start + 26, 8)) * 2.0^-3,
+    α_5 = Int64(get_bits(word, word_length, start + 34, 8)) * -(2.0^-3),
+    α_6 = get_twos_complement_num(word, word_length, start + 42, 8) * 2.0^-3,
+    α_7 = get_twos_complement_num(word, word_length, start + 50, 8) * 2.0^-3,
+    α_8 = get_twos_complement_num(word, word_length, start + 58, 8) * 2.0^-3,
+    α_9 = get_twos_complement_num(word, word_length, start + 66, 8) * 2.0^-3,
 )
 
 """
 BDT-UTC offset block, 97 bits: `A_0UTC`(16, 2⁻³⁵), `A_1UTC`(13, 2⁻⁵¹),
-`A_2UTC`(7, 2⁻⁶⁸), `Δt_LS`(8), `t_0t`(16, LSB 2⁴ s), `WN_0t`(13),
+`A_2UTC`(7, 2⁻⁶⁸), `Δt_LS`(8), `t_ot`(16, LSB 2⁴ s), `WN_ot`(13),
 `WN_LSF`(13), `DN`(3), `Δt_LSF`(8) — Figure 6-17, Table 7-20.
 """
 beidou_bdt_utc_block(word::Unsigned, word_length::Int, start::Int) = (;
@@ -235,8 +235,8 @@ beidou_bdt_utc_block(word::Unsigned, word_length::Int, start::Int) = (;
     A_1UTC = get_twos_complement_num(word, word_length, start + 16, 13) * 2.0^-51,
     A_2UTC = get_twos_complement_num(word, word_length, start + 29, 7) * 2.0^-68,
     Δt_LS = Int64(get_twos_complement_num(word, word_length, start + 36, 8)),
-    t_0t = Int64(get_bits(word, word_length, start + 44, 16)) * 2^4,
-    WN_0t = Int64(get_bits(word, word_length, start + 60, 13)),
+    t_ot = Int64(get_bits(word, word_length, start + 44, 16)) * 2^4,
+    WN_ot = Int64(get_bits(word, word_length, start + 60, 13)),
     WN_LSF = Int64(get_bits(word, word_length, start + 73, 13)),
     DN = Int64(get_bits(word, word_length, start + 86, 3)),
     Δt_LSF = Int64(get_twos_complement_num(word, word_length, start + 89, 8)),
@@ -260,7 +260,7 @@ beidou_eop_block(word::Unsigned, word_length::Int, start::Int) = (;
 """
     beidou_orbit_class(sat_type) -> Union{Nothing,OrbitClass}
 
-Map a broadcast B-CNAV `sat_type` onto an [`OrbitClass`](@ref): 1 GEO, 2 IGSO,
+Map a broadcast B-CNAV `SatType` onto an [`OrbitClass`](@ref): 1 GEO, 2 IGSO,
 3 MEO, with the reserved 0 — and an undecoded `nothing` — reporting `nothing`.
 
 The same screen `is_known_sat_type` applies to positioning, in the form
@@ -272,13 +272,13 @@ beidou_orbit_class(sat_type) =
     sat_type == 2 ? inclined_geosynchronous_orbit :
     sat_type == 3 ? medium_earth_orbit : nothing
 
-# Orbit class from the satellite's own broadcast `sat_type` (its Ephemeris I
+# Orbit class from the satellite's own broadcast `SatType` (its Ephemeris I
 # block); `nothing` until that block is decoded, and for the reserved code.
 # Dispatched on the B-CNAV family type rather than `AbstractBeiDouData` because
-# only the B-CNAV messages carry a `sat_type` field — B1I/B3I answer from the
+# only the B-CNAV messages carry a `SatType` field — B1I/B3I answer from the
 # GEO PRN partition instead (see `beidou/dnav.jl`).
 get_orbit_class(state::GNSSDecoderState{<:AbstractBeiDouCNAVData}) =
-    beidou_orbit_class(state.data.sat_type)
+    beidou_orbit_class(state.data.SatType)
 
 # `WN_0BGTO` is 13 bits, the same width as the BDT week number it is subtracted
 # from, so resolving it changes nothing except across a week-number rollover —
@@ -365,11 +365,13 @@ function beidou_midi_almanac(word::Unsigned, word_length::Int, start::Int)
     PRN_a == 0 && return nothing
     BeiDouMidiAlmanac(;
         PRN_a,
-        sat_type = Int(get_bits(word, word_length, start + 6, 2)),
+        SatType = Int(get_bits(word, word_length, start + 6, 2)),
         WN_a = Int(get_bits(word, word_length, start + 8, 13)),
-        t_0a = Int(get_bits(word, word_length, start + 21, 8)) * 2^12,
+        t_oa = Int(get_bits(word, word_length, start + 21, 8)) * 2^12,
         e = Int(get_bits(word, word_length, start + 29, 11)) * 2.0^-16,
-        δi = get_twos_complement_num(word, word_length, start + 40, 11) * 2.0^-14 * GNSS_PI,
+        δ_i = get_twos_complement_num(word, word_length, start + 40, 11) *
+              2.0^-14 *
+              GNSS_PI,
         sqrt_A = Int(get_bits(word, word_length, start + 51, 17)) * 2.0^-4,
         Ω_0 = get_twos_complement_num(word, word_length, start + 68, 16) *
               2.0^-15 *
@@ -383,12 +385,12 @@ function beidou_midi_almanac(word::Unsigned, word_length::Int, start::Int)
               GNSS_PI,
         a_f0 = get_twos_complement_num(word, word_length, start + 127, 11) * 2.0^-20,
         a_f1 = get_twos_complement_num(word, word_length, start + 138, 10) * 2.0^-37,
-        health = Int(get_bits(word, word_length, start + 148, 8)),
+        Health = Int(get_bits(word, word_length, start + 148, 8)),
     )
 end
 
 """
-    beidou_reduced_almanac(word, word_length, start, WN_a, t_0a)
+    beidou_reduced_almanac(word, word_length, start, WN_a, t_oa)
         -> Union{Nothing,BeiDouReducedAlmanac}
 
 One 38-bit reduced-almanac block (Figure 6-18, Table 7-16), or `nothing` for the
@@ -401,19 +403,19 @@ function beidou_reduced_almanac(
     word_length::Int,
     start::Int,
     WN_a::Integer,
-    t_0a::Integer,
+    t_oa::Integer,
 )
     PRN_a = Int(get_bits(word, word_length, start, 6))
     PRN_a == 0 && return nothing
     BeiDouReducedAlmanac(;
         PRN_a,
-        sat_type = Int(get_bits(word, word_length, start + 6, 2)),
+        SatType = Int(get_bits(word, word_length, start + 6, 2)),
         WN_a = Int(WN_a),
-        t_0a = Int(t_0a),
-        δA = get_twos_complement_num(word, word_length, start + 8, 8) * 2.0^9,
+        t_oa = Int(t_oa),
+        δ_A = get_twos_complement_num(word, word_length, start + 8, 8) * 2.0^9,
         Ω_0 = get_twos_complement_num(word, word_length, start + 16, 7) * 2.0^-6 * GNSS_PI,
         Φ_0 = get_twos_complement_num(word, word_length, start + 23, 7) * 2.0^-6 * GNSS_PI,
-        health = Int(get_bits(word, word_length, start + 30, 8)),
+        Health = Int(get_bits(word, word_length, start + 30, 8)),
     )
 end
 
