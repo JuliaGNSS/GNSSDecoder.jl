@@ -35,7 +35,7 @@ end
     @test GNSSDecoder.calc_preamble_mask(decoder.constants) == 0b11111111
 
     # Push one soft symbol (positive ⇒ bit 0)
-    state = GNSSDecoder.push_soft_symbol!(decoder, 1.0f0)
+    state = GNSSDecoder.push_soft_bit!(decoder, 1.0f0)
     @test GNSSDecoder.num_bits_buffered(state) == 1
     @test isnothing(state.num_bits_after_valid_syncro_sequence)
     @test GNSSDecoder.is_enough_buffered_bits_to_decode(state) == false
@@ -53,10 +53,7 @@ end
     PUInt320 = GNSSDecoder.UInt320
     decoder = GPSL1CADecoderState(1)
     raw_buffer = PUInt320(constants.preamble) << UInt(300) + PUInt320(constants.preamble)
-    foreach(
-        s -> GNSSDecoder.push_soft_symbol!(decoder, s),
-        to_soft_symbols(raw_buffer, 308),
-    )
+    foreach(s -> GNSSDecoder.push_soft_bit!(decoder, s), to_soft_symbols(raw_buffer, 308))
     @test GNSSDecoder.is_enough_buffered_bits_to_decode(decoder) == true
     # try_sync returns the packed buffer on a match (or nothing), rather than
     # stashing it in mutable cache state.
@@ -70,10 +67,7 @@ end
     # Inverted preamble: every bit flipped (180° polarity)
     decoder = GPSL1CADecoderState(1)
     raw_buffer = PUInt320(~constants.preamble) << UInt(300) + PUInt320(~constants.preamble)
-    foreach(
-        s -> GNSSDecoder.push_soft_symbol!(decoder, s),
-        to_soft_symbols(raw_buffer, 308),
-    )
+    foreach(s -> GNSSDecoder.push_soft_bit!(decoder, s), to_soft_symbols(raw_buffer, 308))
     buffer = GNSSDecoder.try_sync(decoder)
     @test buffer == raw_buffer
     state, resolved_buffer = GNSSDecoder.complement_buffer_if_necessary(decoder, buffer)

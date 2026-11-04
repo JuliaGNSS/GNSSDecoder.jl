@@ -22,7 +22,7 @@
     @test GNSSDecoder.get_twos_complement_num(0b101, 3, 1, 3) == -3
 
     # Exemplary bits from the Galileo specification, run through the same
-    # soft-symbol FEC chain the E1B decoder uses: ±1 Float32 LLRs ('0' ⇒ +1,
+    # soft-bit FEC chain the E1B decoder uses: ±1 Float32 LLRs ('0' ⇒ +1,
     # '1' ⇒ -1; positive ⇒ bit 0) → 30×8 block deinterleave → negate every
     # second symbol → AFF3CT K=7 NSC Viterbi.
     to_soft(s) = Float32[c == '1' ? -1.0f0 : 1.0f0 for c in s]

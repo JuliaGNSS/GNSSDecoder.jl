@@ -10,7 +10,7 @@
 # The CRC field appears at the end of the message, so a correctly received
 # message satisfies `crc24q(whole_message_with_crc) == 0`. This replaced the
 # legacy inline `galCRC24` (built from the `CRC` package) when Galileo E1B
-# migrated to the soft-symbol decode path in issue #37; the `CRC` dependency
+# migrated to the soft-bit decode path in issue #37; the `CRC` dependency
 # is no longer required.
 
 const CRC24Q_POLY = UInt32(0x01864cfb)

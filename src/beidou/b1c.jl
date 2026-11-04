@@ -23,7 +23,7 @@
 # transcribed from the ICD figures/tables cited inline.
 #
 # Frame sync follows the generic streaming framework in `src/gnss.jl`: the
-# soft-symbol `CircularDeque` is sized to one full frame (1800) plus the
+# soft-bit `CircularDeque` is sized to one full frame (1800) plus the
 # 72-symbol subframe-1 segment of the *next* frame (1872 total) so the BCH
 # match can be confirmed at both ends of the window before locking — the
 # same two-subframe pattern as GPS L1C-D, with SOH in the role of TOI.
@@ -135,8 +135,7 @@ const B1C_SF3_ROW_ORDER = ntuple(k -> 3k, 11)
 """
     BeiDouB1CConstants
 
-BDCS constants and B-CNAV1 message structure parameters for BeiDou B1C
-decoding.
+B-CNAV1 message structure parameters for BeiDou B1C decoding.
 
 The frame is modelled through the generic streaming framework:
 `preamble_length` is the 72-symbol subframe-1 BCH segment of the *next* frame
@@ -160,26 +159,6 @@ Base.@kwdef struct BeiDouB1CConstants <: AbstractGNSSConstants
     Trailing next-frame subframe-1 BCH segment retained for sync (72 symbols)
     """
     preamble_length::Int = B1C_SUBFRAME1_LENGTH
-    """
-    Mathematical constant π (BDS-SIS-ICD-B1C-1.0 Table 7-9)
-    """
-    PI::Float64 = GNSS_PI
-    """
-    BDCS Earth rotation rate (rad/s) — differs from the WGS-84 value
-    """
-    Ω_dot_e::Float64 = BEIDOU_EARTH_ROTATION_RATE
-    """
-    Speed of light (m/s)
-    """
-    c::Float64 = SPEED_OF_LIGHT
-    """
-    BDCS Earth gravitational parameter (m³/s²)
-    """
-    μ::Float64 = BEIDOU_μ
-    """
-    Relativistic correction constant F = -2√μ/c² (s/√m, ICD §7.5.2)
-    """
-    F::Float64 = -4.442807309e-10
 end
 
 """
@@ -594,7 +573,7 @@ $(TYPEDEF)
 
 Per-decoder cache for the BeiDou B1C signal.
 
-Holds the soft-symbol `CircularDeque{Float32}` (capacity 1872 symbols: one
+Holds the soft-bit `CircularDeque{Float32}` (capacity 1872 symbols: one
 1800-symbol frame plus the next frame's 72-symbol subframe 1) and the two Aff3ct
 LDPC belief-propagation decoders for the binary images of the 64-ary
 LDPC(200,100) / LDPC(88,44) codes (subframe 2: K=600, N=1200; subframe 3: K=264,
@@ -613,7 +592,7 @@ $(TYPEDFIELDS)
 """
 struct BeiDouB1CCache <: AbstractGNSSCache
     """
-    Soft-symbol buffer (1872 = 1800 frame + 72 next subframe-1)
+    Soft-bit buffer (1872 = 1800 frame + 72 next subframe-1)
     """
     soft_buffer::CircularDeque{Float32}
     """
@@ -698,7 +677,7 @@ The epoch is the leading edge of the *current* frame's subframe 1, which is what
 `validate_data` below); GPS L1C-D's TOI stamps the next frame instead, so its
 otherwise identical-looking reconstruction is anchored differently.
 """
-function get_time_of_week(data::BeiDouB1CData)
+function get_broadcast_time_of_week(data::BeiDouB1CData)
     (isnothing(data.HOW) || isnothing(data.soh)) && return nothing
     return Int(data.HOW) * 3600 + Int(data.soh) * B1C_SOH_SECONDS
 end
@@ -765,7 +744,7 @@ $(TYPEDSIGNATURES)
 
 Create a decoder state for BeiDou B1C (B-CNAV1) navigation messages.
 
-Wires up a [`GNSSDecoderState`](@ref) with a 1872-symbol soft-symbol buffer,
+Wires up a [`GNSSDecoderState`](@ref) with a 1872-symbol soft-bit buffer,
 the BCH(21,6) PRN / BCH(51,8) SOH subframe-1 codeword tables, and two Aff3ct
 LDPC belief-propagation decoders loaded from the committed binary-image
 `.alist` parity matrices in `data/` (see `scripts/generate_beidou_alist.jl`).
@@ -773,7 +752,7 @@ LDPC belief-propagation decoders loaded from the committed binary-image
 Like GPS L1C-D, the LDPC decode is flooding sum-product and therefore
 scale-sensitive: feed soft symbols whose magnitudes are confidence-weighted
 on a roughly LLR-like scale (`≈ 2·r/σ²`) for best performance at marginal
-SNR (see the soft-symbol convention note on [`decode!`](@ref)).
+SNR (see the soft-bit convention note on [`decode!`](@ref)).
 
 # Arguments
 
@@ -787,7 +766,7 @@ SNR (see the soft-symbol convention note on [`decode!`](@ref)).
 
 ```julia
 state = BeiDouB1CDecoderState(30)          # PRN 30
-state = decode!(state, soft_symbols, num_symbols)
+state = decode!(state, soft_bits, num_bits)
 if is_sat_healthy(state)
     # Use state.data for positioning
 end
@@ -796,7 +775,7 @@ end
 # See Also
 
   - [`GNSSDecoderState`](@ref): The underlying state structure
-  - [`decode!`](@ref): Decode soft symbols using this state
+  - [`decode!`](@ref): Decode soft bits using this state
   - [`reset_decoder_state!`](@ref): Reset after signal loss
 """
 function BeiDouB1CDecoderState(prn)
@@ -814,7 +793,7 @@ end
 
 # Dispatch from the GNSSSignals type. B-CNAV1 rides on the B1C data
 # component — `BeiDouB1C_D` — while `BeiDouB1C_P` is the dataless pilot.
-function GNSSDecoderState(system::BeiDouB1C_D, prn)
+function GNSSDecoderState(signal::BeiDouB1C_D, prn)
     BeiDouB1CDecoderState(prn)
 end
 
@@ -828,7 +807,7 @@ $(TYPEDSIGNATURES)
 
 Reset the BeiDou B1C decoder state after a signal loss or reacquisition.
 
-Clears the in-flight sync state (soft-symbol buffer and SOH) and the
+Clears the in-flight sync state (soft-bit buffer and SOH) and the
 validated data, while preserving the long-lived ephemeris/clock fields in
 `raw_data` so a receiver can re-use the satellite after reacquisition without
 re-decoding all of subframe 2. Mirrors the GPS L1C-D implementation.
@@ -864,7 +843,7 @@ end
 # ---- Sync (ICD §6.2.2.1 / §7.3) ---------------------------------------------
 #
 # B-CNAV1 has no preamble; sync runs the two-codeword BCH match directly on
-# the soft-symbol deque, with SOH in the role GPS L1C-D gives the TOI: the
+# the soft-bit deque, with SOH in the role GPS L1C-D gives the TOI: the
 # first 72 symbols must equal [PRN₂₁ | SOH₅₁(s)] and the last 72 (the next
 # frame's subframe 1) [PRN₂₁ | SOH₅₁((s+1) mod 200)], in a common polarity.
 #
@@ -1052,9 +1031,6 @@ function decode_b1c_subframe2(state::GNSSDecoderState{<:BeiDouB1CData}, sf2_symb
     word = ldpc_decode_word(state.cache.sf2_ldpc, sf2_symbols, UInt600)
     isnothing(word) && return state  # silently drop on CRC failure
     word_length = B1C_SF2_INFO_BITS
-
-    PI = state.constants.PI
-
     WN = Int(get_bits(word, word_length, 1, 13))
     HOW = Int(get_bits(word, word_length, 14, 8))
     IODC = Int(get_bits(word, word_length, 22, 10))
@@ -1064,18 +1040,18 @@ function decode_b1c_subframe2(state::GNSSDecoderState{<:BeiDouB1CData}, sf2_symb
     sat_type = Int(get_bits(word, word_length, 51, 2))
     ΔA = get_twos_complement_num(word, word_length, 53, 26) * 2.0^-9
     A_dot = get_twos_complement_num(word, word_length, 79, 25) * 2.0^-21
-    Δn_0 = get_twos_complement_num(word, word_length, 104, 17) * 2.0^-44 * PI
-    Δn_0_dot = get_twos_complement_num(word, word_length, 121, 23) * 2.0^-57 * PI
-    M_0 = get_twos_complement_num(word, word_length, 144, 33) * 2.0^-32 * PI
+    Δn_0 = get_twos_complement_num(word, word_length, 104, 17) * 2.0^-44 * GNSS_PI
+    Δn_0_dot = get_twos_complement_num(word, word_length, 121, 23) * 2.0^-57 * GNSS_PI
+    M_0 = get_twos_complement_num(word, word_length, 144, 33) * 2.0^-32 * GNSS_PI
     # 33-bit field: convert through Int64 explicitly (a platform `Int` would
     # overflow on 32-bit), matching the sibling B2a/B2b parsers.
     e = Int64(get_bits(word, word_length, 177, 33)) * 2.0^-34
-    ω = get_twos_complement_num(word, word_length, 210, 33) * 2.0^-32 * PI
+    ω = get_twos_complement_num(word, word_length, 210, 33) * 2.0^-32 * GNSS_PI
     # Ephemeris II (Figure 6-13, Table 7-8), bits 243-464.
-    Ω_0 = get_twos_complement_num(word, word_length, 243, 33) * 2.0^-32 * PI
-    i_0 = get_twos_complement_num(word, word_length, 276, 33) * 2.0^-32 * PI
-    Ω_dot = get_twos_complement_num(word, word_length, 309, 19) * 2.0^-44 * PI
-    i_dot = get_twos_complement_num(word, word_length, 328, 15) * 2.0^-44 * PI
+    Ω_0 = get_twos_complement_num(word, word_length, 243, 33) * 2.0^-32 * GNSS_PI
+    i_0 = get_twos_complement_num(word, word_length, 276, 33) * 2.0^-32 * GNSS_PI
+    Ω_dot = get_twos_complement_num(word, word_length, 309, 19) * 2.0^-44 * GNSS_PI
+    i_dot = get_twos_complement_num(word, word_length, 328, 15) * 2.0^-44 * GNSS_PI
     C_is = get_twos_complement_num(word, word_length, 343, 16) * 2.0^-30
     C_ic = get_twos_complement_num(word, word_length, 359, 16) * 2.0^-30
     C_rs = get_twos_complement_num(word, word_length, 375, 24) * 2.0^-8
@@ -1162,11 +1138,11 @@ function decode_b1c_subframe3(state::GNSSDecoderState{<:BeiDouB1CData}, sf3_symb
     raw = if page == 1
         parse_b1c_sf3_page1(raw, word)
     elseif page == 2
-        parse_b1c_sf3_page2!(raw, word, state.constants.PI, state.cache.storage.raw)
+        parse_b1c_sf3_page2!(raw, word, state.cache.storage.raw)
     elseif page == 3
         parse_b1c_sf3_page3!(raw, word, state.cache.storage.raw)
     elseif page == 4
-        parse_b1c_sf3_page4!(raw, word, state.constants.PI, state.cache.storage.raw)
+        parse_b1c_sf3_page4!(raw, word, state.cache.storage.raw)
     else
         raw  # invalid/reserved page: counted, ignored
     end
@@ -1202,12 +1178,7 @@ Subframe 3, page type 2 — SISAI + four reduced almanacs (ICD Figures 6-9, 6-18
 Overwrites each broadcast PRN's slot of `raw.reduced_almanacs` in place — or,
 while that is still `nothing`, of the preallocated `spare.reduced_almanacs`.
 """
-function parse_b1c_sf3_page2!(
-    raw::BeiDouB1CData,
-    word::UInt288,
-    PI::Float64,
-    spare::BeiDouB1CData,
-)
+function parse_b1c_sf3_page2!(raw::BeiDouB1CData, word::UInt288, spare::BeiDouB1CData)
     word_length = B1C_SF3_INFO_BITS
     raw = _parse_b1c_sisai_oc(raw, word, 16)
     WN_a = Int(get_bits(word, word_length, 38, 13))
@@ -1215,7 +1186,7 @@ function parse_b1c_sf3_page2!(
     almanacs = raw.reduced_almanacs
     # Four 38-bit packets at bits 59, 97, 135, 173 (Figure 6-9).
     for start in (59, 97, 135, 173)
-        packet = beidou_reduced_almanac(word, word_length, start, WN_a, t_0a, PI)
+        packet = beidou_reduced_almanac(word, word_length, start, WN_a, t_0a)
         isnothing(packet) && continue
         almanacs = writable_container(almanacs, spare.reduced_almanacs)
         set!(almanacs, packet.PRN_a, packet)
@@ -1256,16 +1227,11 @@ Subframe 3, page type 4 — SISAI + one midi almanac (ICD Figures 6-11, 6-21, Ta
 Overwrites the almanac PRN's slot of `raw.midi_almanacs` in place — or, while
 that is still `nothing`, of the preallocated `spare.midi_almanacs`.
 """
-function parse_b1c_sf3_page4!(
-    raw::BeiDouB1CData,
-    word::UInt288,
-    PI::Float64,
-    spare::BeiDouB1CData,
-)
+function parse_b1c_sf3_page4!(raw::BeiDouB1CData, word::UInt288, spare::BeiDouB1CData)
     word_length = B1C_SF3_INFO_BITS
     raw = _parse_b1c_sisai_oc(raw, word, 16)
     # Midi almanac (Figure 6-21), bits 38-193.
-    alm = beidou_midi_almanac(word, word_length, 38, PI)
+    alm = beidou_midi_almanac(word, word_length, 38)
     isnothing(alm) && return raw  # empty almanac slot
     midi_almanacs = writable_container(raw.midi_almanacs, spare.midi_almanacs)
     set!(midi_almanacs, alm.PRN_a, alm)

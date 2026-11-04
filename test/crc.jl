@@ -1,5 +1,3 @@
-using Test
-using GNSSDecoder
 using GNSSDecoder: crc24q
 
 @testset "CRC-24Q" begin
@@ -59,7 +57,7 @@ using GNSSDecoder: crc24q
 
     @testset "Frozen golden values (legacy galCRC24 parity)" begin
         # `crc24q` replaced the legacy `CRC.jl`-based `galCRC24` when Galileo
-        # E1B migrated to the soft-symbol decode path (issue #37). These golden
+        # E1B migrated to the soft-bit decode path (issue #37). These golden
         # values were captured from `galCRC24` before its removal, so they pin
         # bit-identical behaviour across the migration. The "123456789" entry
         # is the canonical CRC-24Q check value (0xCDE703).
