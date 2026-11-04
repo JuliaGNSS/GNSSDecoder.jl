@@ -96,9 +96,9 @@
     @test !(BeiDouDNAVData <: GNSSDecoder.AbstractBeiDouCNAVData)
     @test !hasmethod(GNSSDecoder.is_ephemeris_decoded, (GalileoE6BData,))
     @test !hasmethod(GNSSDecoder.is_clock_correction_decoded, (GalileoE6BData,))
-    @test !is_decoding_completed_for_positioning(GalileoE6BData())
-    @test which(is_decoding_completed_for_positioning, (GalileoE6BData,)).sig ==
-          Tuple{typeof(is_decoding_completed_for_positioning),GalileoE6BData}
+    @test !GNSSDecoder.has_positioning_messages(GalileoE6BData())
+    @test which(GNSSDecoder.has_positioning_messages, (GalileoE6BData,)).sig ==
+          Tuple{typeof(GNSSDecoder.has_positioning_messages),GalileoE6BData}
 
     # Every Galileo data container is exported, as the GPS CNAV and BeiDou ones
     # are — a caller naming `GNSSDecoderState{GalileoINAVData}` should not have to
