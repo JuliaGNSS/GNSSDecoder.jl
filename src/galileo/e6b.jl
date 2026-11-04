@@ -390,9 +390,9 @@ signals carry biases, and which broadcast navigation message the orbit and clock
 corrections refer to.
 
 The raw ICD bit fields are kept alongside the expanded lists, since later blocks'
-lengths are computed from the raw masks. Immutable and pointer-free: the lists are views
-computed from the raw masks (see [`GalileoHASMaskIndices`](@ref)) and the Cell Mask is
-stored inline.
+lengths are computed from the raw masks. Immutable and pointer-free: the lists are
+`AbstractVector{Int}` views computed from the raw masks and the Cell Mask is an inline
+`AbstractMatrix{Bool}`. Read them through those interfaces; concrete types are internal.
 
 # Fields
 
