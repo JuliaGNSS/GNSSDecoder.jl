@@ -184,6 +184,7 @@ end
 
 @inline function GNSSDecoderState(
     state::GNSSDecoderState;
+    prn = state.prn,
     raw_data = state.raw_data,
     data = state.data,
     cache = state.cache,
@@ -191,7 +192,7 @@ end
     is_polarity_inverted = state.is_polarity_inverted,
 )
     GNSSDecoderState(
-        state.prn,
+        Int(prn),
         raw_data,
         data,
         state.constants,
@@ -1116,6 +1117,44 @@ is per signal, documented on each signal's method. As with [`decode!`](@ref), us
 return value as the live decoder and not `state`.
 """
 function reset_decoder_state! end
+
+"""
+    reset_decoder_state!(state::GNSSDecoderState, prn::Integer) -> GNSSDecoderState
+
+Reset a decoder for another satellite, `prn`, **overwriting** the buffers `state` holds,
+and return the reset state. Beyond the one-argument `reset_decoder_state!`, it clears
+everything kept for fast recovery of the same satellite: the decoded `raw_data` and `data`,
+the repetition-voting tallies and any message assembly in flight. The polarity is unknown
+again. Preallocated buffers and decoding scratch are kept, so the result decodes `prn` as a
+newly constructed decoder of the same signal would, and the reset allocates nothing.
+
+This moves a channel's decoder to another satellite without constructing (and allocating)
+a new state. Everything that differs per satellite follows `state.prn`: BeiDou B1I and B3I
+switch between D1 and D2 formats and symbol rates, and B1C syncs on the new satellite's
+code word. Galileo E6-B retains its HAS assembly, masks and corrections, which belong to
+the shared service (messages can be assembled from pages of any satellite); it clears only
+the channel's soft-bit buffer, time counter and polarity.
+
+As with [`decode!`](@ref), use the return value as the live decoder and not `state`.
+"""
+function reset_decoder_state!(state::GNSSDecoderState{D}, prn::Integer) where {D}
+    state = reset_decoder_state!(state)
+    GNSSDecoderState(
+        state;
+        prn,
+        raw_data = D(),
+        data = D(),
+        cache = clear_satellite_cache(state.cache),
+        num_bits_since_time_reference = nothing,
+        is_polarity_inverted = false,
+    )
+end
+
+# The part of a cache that belongs to the decoded satellite and that the one-argument
+# `reset_decoder_state!` keeps for fast recovery: voting tallies and message assembly in
+# flight. Every cache defines its own method (returning it unchanged where it holds none);
+# no fallback, so a new cache without one fails loudly instead of carrying state over.
+function clear_satellite_cache end
 
 # ---- Shared decoder primitives ----------------------------------------------
 #
