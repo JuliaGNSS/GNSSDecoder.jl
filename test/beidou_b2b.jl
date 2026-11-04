@@ -189,10 +189,8 @@ end
         @test get_bit_rate(state) == 1000Hz
         @test get_time_system_name(state) == "BeiDou Time"
         @test get_constellation_name(state) == "BeiDou"
-        # Pin the carrier, not the label: GNSSSignals v4 renamed the 1207.14 MHz
-        # band type B2b -> E5b (Galileo's name for the same carrier), so
-        # `get_band_name` answers "B2b" on 3.9 and "E5b" on 4. The frequency is
-        # what the decoder's callers actually key off, and it is unchanged.
+        # Pin the carrier, not the label: the decoder's callers key off the 1207.14 MHz
+        # carrier, which B2b-I shares with Galileo E5b.
         @test get_center_frequency(get_band(state)) == 1_207_140_000Hz
     end
 

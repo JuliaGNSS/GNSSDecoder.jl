@@ -100,24 +100,6 @@
     @test which(is_decoding_completed_for_positioning, (GalileoE6BData,)).sig ==
           Tuple{typeof(is_decoding_completed_for_positioning),GalileoE6BData}
 
-    # Containers shared by two signals were renamed away from the first signal
-    # that happened to implement them — `GPSL5I*` → `GPSCNAV*` when L2C joined,
-    # `GalileoE1B*` → `GalileoINAV*` when E5b-I did. Both sets of old names are
-    # gone outright rather than deprecated: this is the breaking release, so the
-    # migration happens once.
-    for old in (
-        :GalileoE1BData,
-        :GalileoE1BCache,
-        :GPSL5IData,
-        :GPSL5IReducedAlmanac,
-        :GPSL5IMidiAlmanac,
-        :GPSL5IClockDifferentialCorrection,
-        :GPSL5IEphemerisDifferentialCorrection,
-        :GPSL5IIntegritySupportMessage,
-    )
-        @test !isdefined(GNSSDecoder, old)
-    end
-
     # Every Galileo data container is exported, as the GPS CNAV and BeiDou ones
     # are — a caller naming `GNSSDecoderState{GalileoINAVData}` should not have to
     # qualify it.

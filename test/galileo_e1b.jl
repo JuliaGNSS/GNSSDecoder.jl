@@ -76,8 +76,8 @@ end
         # This fixture's GGTO fields are all ones on the wire — 0xffff, 0xfff,
         # 0xff, 0x3f — which is the ICD's "GGTO not valid" encoding (5.1.8), so
         # all four come out `nothing`. Scaling them regardless would give
-        # A_0G = -2.9e-11, A_1G = -4.4e-16, t_0G = 918000, WN_0G = 63: exactly
-        # the values this fixture used to assert.
+        # A_0G = -2.9e-11, A_1G = -4.4e-16, t_0G = 918000, WN_0G = 63, a
+        # plausible-looking but invalid set.
         A_0G = nothing,
         A_1G = nothing,
         t_0G = nothing,
@@ -150,9 +150,8 @@ end
         ),
     )
 
-    # Convert the hard-bit chunks to ±1.0f0 soft symbols at the test boundary.
-    # The golden fixture was captured as hard bits; the boundary conversion
-    # mirrors how Tracking.jl v2 callers feed soft prompts into the soft-bit
+    # Convert the hard-bit chunks to ±1.0f0 soft bits at the test boundary: the golden
+    # fixture was captured as hard bits, and a tracking loop's soft bits enter the same
     # decode path (AFF3CT Viterbi, issue #37).
     state = reduce(
         (dec, data) ->
