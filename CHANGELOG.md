@@ -1,5 +1,159 @@
 # Changelog
 
+# [6.0.0](https://github.com/JuliaGNSS/GNSSDecoder.jl/compare/v5.0.4...v6.0.0) (2026-11-29)
+
+
+* feat!: decode the whole soft-bit vector and report the decoded time ([96e78fc](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/96e78fcb737178da0a2bcd369325cdd76687c758))
+* feat!: report broadcast week, UTC, leap seconds and time offsets ([fc062ba](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/fc062baea8e7968a689abdbbbee2a3ed2925751c))
+* fix!: decode the integrity support message as the IRN-004s lay it out ([a1da0aa](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/a1da0aa13de0af0f329e623aac43653931745de2))
+* refactor!: build on GNSSSignals 5, use Unitful, drop unused helpers ([625ee78](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/625ee78ec9cbd0fad94b626494445472c4755165))
+* refactor!: name data, fields and counters after message formats and ICDs ([0fd962b](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/0fd962b3f8fb11f70aaa1b8e53233142284ae05b))
+* refactor!: name each decoder's fields as its ICD does ([a53b921](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/a53b9217fab2478f675978edbd4c5bb9d0958fa7))
+* refactor!: narrow the exported API ([80b9881](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/80b9881410884a5d3779d769d72e13abcb9d555b))
+
+
+### Features
+
+* report broadcast ephemeris, group delay, ionosphere and accuracy ([05aad97](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/05aad97615f6a176134e059a024a4eca5057d430))
+* reset a decoder for a new satellite ([b9b1bc7](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/b9b1bc7a7cbed902a42f26035f39131aa08b3ec2))
+
+
+### BREAKING CHANGES
+
+* GPSIntegritySupportMessage (GPSCNAVData.ism) follows Table
+30-XIa. Removed: GNSS_ID (always 0100 when published), b_nom, P_const, MFD,
+service_level, mask. Added: β_nom (m), MFD_sat and MFD_const (s), R_const (1/s),
+Service_Level (Level 1-5, not the raw code), GPS_PRN_Inclusion_Mask::UInt64 (PRN
+1 in the top bit of 63), ISM_CRC::UInt32. Changed: TOW_ISM is in seconds; γ_nom
+is a Float64; t_correl (s) and R_sat (1/s) are, like the added lookup fields,
+Union{Nothing,Float64} instead of raw Int codes. ism stays nothing until a valid
+GPS packet arrives.
+
+GPSCNAV2Data gains a field
+ism::Union{Nothing,GPSIntegritySupportMessage} (subframe 3 page 8)
+between text_message and num_sf3_pages_received, so its positional
+constructor takes one more argument.
+
+GPSCNAVIntegritySupportMessage is renamed GPSIntegritySupportMessage, as
+CNAV and CNAV-2 now share it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* crc24q, BCHToiSync, sync_bch_toi, pack_hard_codeword,
+deinterleave!, interleave!, GaloisField256, GALILEO_HAS_GF256,
+rs_generator_polynomial, rs_systematic_generator_matrix, rs_erasure_decode!,
+RSErasureScratch, the *Constants types, AbstractGPSCNAVData,
+AbstractBeiDouCNAVData, AbstractGalileoEphemerisData,
+GalileoHASSatelliteMaskList, GalileoHASMaskIndices and GalileoHASCellMask
+are no longer part of the documented API. Code using them keeps working,
+without the promise of stability; to move off them: use
+get_signal_type(state) where a method dispatched on a *Constants type (an
+E5b I/NAV decoder answers GalileoE5bI); use get_broadcast_ephemeris,
+get_klobuchar_parameters, get_nequick_g_parameters and get_bdgim_parameters
+where a method dispatched on AbstractGPSCNAVData, AbstractBeiDouCNAVData or
+AbstractGalileoEphemerisData to read the ephemeris or ionospheric fields;
+read a HAS mask's SVIDs, signal_indices and cell_mask through the
+AbstractVector and AbstractMatrix interfaces; the channel-coding utilities
+have no replacement. SlotDictionary, GPSL1CAAlmanac, GPSL1C_DReducedAlmanac,
+GPSL1C_DMidiAlmanac, GPSL1C_DDifferentialCorrection, GPSCNAVReducedAlmanac,
+GPSCNAVMidiAlmanac, GPSCNAVClockDifferentialCorrection,
+GPSCNAVEphemerisDifferentialCorrection, GPSCNAVIntegritySupportMessage,
+GalileoReducedCED, GalileoAlmanac, BeiDouDNAVAlmanac, BeiDouB1CBGTO,
+BeiDouMidiAlmanac and BeiDouReducedAlmanac are no longer exported; write
+GNSSDecoder.SlotDictionary etc., or import them by name.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* get_time_offset(state, target) and GNSSTimeOffset are
+replaced by get_broadcast_inter_system_time_offset(state, target,
+time_of_week), which returns the offset at that time of week (s), or
+nothing. It no longer includes the leap seconds between the two time systems
+(-14 s from BeiDou Time toward GPS Time or Galileo System Time, 0 s between
+GPS and Galileo); subtract
+get_time_system_offset(get_time_system(state), target) for the old value.
+Read the broadcast coefficients from the decoded data fields where they are
+needed raw, or from get_inter_system_time_offset_parameters with the
+reference week resolved.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* decode! no longer accepts decode_once. Stop feeding input
+when the caller has enough data, or copy the state to keep a snapshot.
+is_decoding_completed_for_positioning is replaced by
+has_positioning_data(state), which also requires
+num_bits_since_time_reference to be set, and has no method for decoded data.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* raw container fields are renamed. Exported functions and
+types are unchanged.
+
+GPS LNAV (GPSLNAVData, GPSL1CAAlmanac): t_0c -> t_oc, t_0e -> t_oe, i_dot ->
+IDOT, A_0UTC -> A_0, A_1UTC -> A_1, t_0t -> t_ot, WN_0t -> WN_t, t_0a -> t_oa,
+δi -> δ_i (almanac).
+
+GPS CNAV (GPSCNAVData and records): t_0e -> t_oe, t_0c -> t_oc, i_dot -> IDOT,
+A_0UTC/A_1UTC/A_2UTC -> A_0/A_1/A_2, t_0t -> t_ot, WN_0t -> WN_ot,
+ΔUT_GPS -> ΔUTGPS, ΔUT_GPS_dot -> ΔUTGPS_dot, GNSS_ID -> GGTO_ID; reduced and
+midi almanacs t_0a -> t_oa, δA -> δ_A (reduced), δi -> δ_i (midi); clock and
+ephemeris differential corrections PRN_a -> PRN_ID, UDRA_index -> UDRA,
+UDRA_dot_index -> UDRA_dot. The integrity support message keeps GNSS_ID.
+
+GPS CNAV-2 (GPSCNAV2Data and records): the same renames as CNAV, except
+GGTO_ID, which CNAV-2 already uses, and with t_0c -> t_oc, and PRN_a ->
+PRN_ID, UDRA_index -> UDRA and UDRA_dot_index -> UDRA_dot on the
+differential correction.
+
+Galileo I/NAV and F/NAV (GalileoINAVData, GalileoFNAVData): A_0UTC -> A_0,
+A_1UTC -> A_1, iono_storm_flag_region1..5 -> SF_1..SF_5; almanac δi -> δ_i.
+
+Galileo E6-B (GalileoE6BData): HAS_status -> HASS.
+
+BeiDou D1/D2 (BeiDouDNAVData, BeiDouDNAVAlmanac): t_0c -> t_oc, t_0e -> t_oe
+(and t_0e_msb2/t_0e_lsb15 -> t_oe_msb2/t_oe_lsb15), a_f0/a_f1/a_f2 -> a_0/a_1/a_2,
+i_dot -> IDOT, health -> Hea, t_0a -> t_oa, δi -> δ_i; almanac a_f0/a_f1 ->
+a_0/a_1.
+
+BeiDou B-CNAV1, B-CNAV2, B-CNAV3 (BeiDouCNAV1Data, BeiDouCNAV2Data,
+BeiDouCNAV3Data): t_0e -> t_oe, t_0c -> t_oc, sat_type -> SatType, i_dot ->
+i_0_dot, a_f0/a_f1/a_f2 -> a_0/a_1/a_2, T_GD_B2ap -> T_GDB2ap, T_GD_B1Cp ->
+T_GDB1Cp, T_GD_B2bI -> T_GDB2bI (B-CNAV3), α_bdgim_1..9 -> α_1..9, t_0t -> t_ot,
+WN_0t -> WN_ot; B-CNAV3 also DIF/SIF/AIF -> DIF_I/SIF_I/AIF_I and t_0a -> t_oa.
+
+BeiDou almanac records (BeiDouMidiAlmanac, BeiDouReducedAlmanac): sat_type ->
+SatType, t_0a -> t_oa, health -> Health, δi -> δ_i (midi), δA -> δ_A (reduced).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* GNSSDecoderState's field and keyword
+num_bits_after_valid_syncro_sequence is renamed
+num_bits_since_time_reference; the data fields
+num_bits_after_valid_syncro_sequence_after_last_TOW and
+num_bits_after_valid_syncro_sequence_after_last_SOW are renamed
+num_bits_since_time_reference_at_last_TOW and
+num_bits_since_time_reference_at_last_SOW; the constants'
+syncro_sequence_length is renamed sync_unit_length; GNSSDecoderState's field
+and keyword is_shifted_by_180_degrees is renamed is_polarity_inverted; and
+the I/NAV and F/NAV field num_pages_after_last_TOW is renamed
+num_pages_since_last_TOW. GPSL1CAData, GPSL1C_DData, GalileoE5aData,
+BeiDouB1CData, BeiDouB2aData and BeiDouB2bData are renamed GPSLNAVData,
+GPSCNAV2Data, GalileoFNAVData, BeiDouCNAV1Data, BeiDouCNAV2Data and
+BeiDouCNAV3Data, without compatibility aliases. The fields ura_ed_index and
+ura_ned0_index, ura_ned1_index and ura_ned2_index are renamed URA_ED_index
+and URA_NED0_index, URA_NED1_index and URA_NED2_index; IODE_Sub_2 and
+IODE_Sub_3 IODE_subframe2 and IODE_subframe3; toi TOI on GPSCNAV2Data; soh
+SOH on BeiDouCNAV1Data; and BCHToiSync's toi TOI.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+* GNSSDecoder requires GNSSSignals 5, and get_time_of_week is
+renamed get_broadcast_time_of_week, for decoder states and decoded data. A
+decoder state's bit rate is GNSSSignals 5's get_bit_rate, get_data_frequency
+in GNSSSignals 4. A Galileo E1-B decoder is constructed from GalileoE1B() or
+GalileoE1B(CBOC) rather than GalileoE1B_BOC11(), and
+get_tai_system_start_time, get_system_start_time and get_tai_offset no
+longer answer for a decoder state. rs_erasure_decode, documented in the API
+reference, is removed. The PI, μ, F, Ω_dot_e and c fields of the per-signal
+*Constants types, documented in 5.0.4, are removed. Read μ, F and the Earth
+rotation rate from the constellation's ICD, and use the π 3.1415926535898
+every ICD states and the speed of light c.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
 ## [5.0.4](https://github.com/JuliaGNSS/GNSSDecoder.jl/compare/v5.0.3...v5.0.4) (2026-10-22)
 
 
