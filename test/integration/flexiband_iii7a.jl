@@ -70,7 +70,7 @@ using ZipFile: ZipFile
 using Unitful: Hz, ustrip
 using GNSSSignals: GPSL1CA, GPSL5I, GalileoE1B, GalileoE5aI, BeiDouB1I
 using Acquisition: acquire, is_detected
-using Tracking: TrackState, BandMeasurement, add_satellite!, track!, get_soft_bits
+using Tracking: TrackState, BandSamples, add_satellite!, track!, get_soft_bits
 
 const III7A_URL =
     "https://www.iis.fraunhofer.de/content/dam/iis/de/doc/lv/los/lokalisierung/" *
@@ -205,7 +205,7 @@ end
     nacq = round(Int, fshz * 0.040);
     nacq_l5 = round(Int, fshz_l5 * 0.040)
     det(a) = filter(x -> is_detected(x; pfa = 1e-8), a)
-    topN(a, n) = sort(a; by = x -> -x.CN0)[1:min(n, length(a))]
+    topN(a, n) = sort(a; by = x -> x.cn0, rev = true)[1:min(n, length(a))]
     acq_gps = topN(
         det(
             acquire(
@@ -213,9 +213,9 @@ end
                 (@view l1h[1:nacq]),
                 III7A_FS,
                 1:32;
-                interm_freq = III7A_IF,
+                intermediate_frequency = III7A_IF,
                 num_coherently_integrated_code_periods = 4,
-                num_noncoherent_accumulations = 2,
+                num_noncoherent_integrations = 2,
             ),
         ),
         4,
@@ -226,9 +226,9 @@ end
             (@view l1h[1:nacq]),
             III7A_FS,
             1:36;
-            interm_freq = III7A_IF,
+            intermediate_frequency = III7A_IF,
             num_coherently_integrated_code_periods = 1,
-            num_noncoherent_accumulations = 4,
+            num_noncoherent_integrations = 4,
         ),
     )
     # GPS L5 is only carried by Block IIF satellites (Oct 2017), a handful in
@@ -240,9 +240,9 @@ end
             (@view l5h[1:nacq_l5]),
             III7A_FS_L5,
             1:32;
-            interm_freq = III7A_IF_L5,
+            intermediate_frequency = III7A_IF_L5,
             num_coherently_integrated_code_periods = 10,
-            num_noncoherent_accumulations = 1,
+            num_noncoherent_integrations = 1,
         ),
     )
     # Galileo E5a-I shares the L5 front-end with GPS L5I — same carrier, same
@@ -263,9 +263,9 @@ end
                 (@view l5h[1:nacq_l5]),
                 III7A_FS_L5,
                 1:36;
-                interm_freq = III7A_IF_L5,
+                intermediate_frequency = III7A_IF_L5,
                 num_coherently_integrated_code_periods = 1,
-                num_noncoherent_accumulations = 20,
+                num_noncoherent_integrations = 20,
             ),
         ),
         4,
@@ -281,9 +281,9 @@ end
                 (@view l1h[1:nacq]),
                 III7A_FS,
                 6:37;
-                interm_freq = III7A_IF_B1I,
+                intermediate_frequency = III7A_IF_B1I,
                 num_coherently_integrated_code_periods = 1,
-                num_noncoherent_accumulations = 20,
+                num_noncoherent_integrations = 20,
             ),
         ),
         4,
@@ -310,7 +310,7 @@ end
 
     # Multi-band TrackState. The band each group tracks is derived from its
     # signal (`GNSSSignals.get_band_id`), so `track!` takes one
-    # `BandMeasurement` per *band*, not per group: GPS L1 C/A and Galileo E1B
+    # `BandSamples` per *band*, not per group: GPS L1 C/A and Galileo E1B
     # share `:L1`, GPS L5I and Galileo E5a-I share `:L5`, and BeiDou B1I is
     # alone on `:B1I` — three keys over two front-ends.
     ts = TrackState(;
@@ -324,23 +324,23 @@ end
     )
     for a in acq_gps
         ;
-        ts = add_satellite!(ts, a; group = :gps);
+        ts = add_satellite!(ts, a; group_key = :gps);
     end
     for a in acq_gal
         ;
-        ts = add_satellite!(ts, a; group = :gal);
+        ts = add_satellite!(ts, a; group_key = :gal);
     end
     for a in acq_l5
         ;
-        ts = add_satellite!(ts, a; group = :gps_l5);
+        ts = add_satellite!(ts, a; group_key = :gps_l5);
     end
     for a in acq_e5a
         ;
-        ts = add_satellite!(ts, a; group = :gal_e5a);
+        ts = add_satellite!(ts, a; group_key = :gal_e5a);
     end
     for a in acq_b1i
         ;
-        ts = add_satellite!(ts, a; group = :bds);
+        ts = add_satellite!(ts, a; group_key = :bds);
     end
     dec_gps = Dict(p => GPSL1CADecoderState(p) for p in gps_prns)
     dec_gal = Dict(p => GalileoE1BDecoderState(p) for p in gal_prns)
@@ -356,14 +356,14 @@ end
         l1, l5 = iii7a_read_bands!(usb, nblk(0.2));
         isempty(l1) && break
         # Three band keys, two front-ends: `get_band_id(BeiDouB1I) === :B1I`
-        # is distinct from `:L1`, so B1I takes its own `BandMeasurement` over
+        # is distinct from `:L1`, so B1I takes its own `BandSamples` over
         # the *same* L1 sample vector at its own IF. Galileo E5a-I reports
         # `:L5` and so rides the L5 measurement already there.
         ts = track!(
             (
-                L1 = BandMeasurement(l1, III7A_FS, III7A_IF),
-                B1I = BandMeasurement(l1, III7A_FS, III7A_IF_B1I),
-                L5 = BandMeasurement(l5, III7A_FS_L5, III7A_IF_L5),
+                L1 = BandSamples(l1, III7A_FS; intermediate_frequency = III7A_IF),
+                B1I = BandSamples(l1, III7A_FS; intermediate_frequency = III7A_IF_B1I),
+                L5 = BandSamples(l5, III7A_FS_L5; intermediate_frequency = III7A_IF_L5),
             ),
             ts,
         )
