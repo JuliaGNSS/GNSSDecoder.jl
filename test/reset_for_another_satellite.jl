@@ -57,6 +57,14 @@ struct CacheWithoutMethod <: GNSSDecoder.AbstractGNSSCache end
         @test isempty(reset_decoder_state!(state, 2).cache.old_data)
     end
 
+    @testset "the GPS L1 C/A TOW screen starts cold" begin
+        # The same-satellite reset trusts the first HOW on its own, as the decoded
+        # subframes are kept; for another satellite nothing is, so as a new decoder.
+        @test reset_decoder_state!(GPSL1CADecoderState(1)).cache.tow_is_confirmed
+        moved = reset_decoder_state!(GPSL1CADecoderState(1), 2)
+        @test moved.cache == GPSL1CADecoderState(2).cache
+    end
+
     @testset "a cache without a method is refused" begin
         # No fallback: a new cache must state what of it belongs to the satellite.
         @test_throws MethodError GNSSDecoder.clear_satellite_cache(CacheWithoutMethod())
