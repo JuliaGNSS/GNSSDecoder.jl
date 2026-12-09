@@ -441,7 +441,8 @@ struct GPSL1CACache <: AbstractGNSSCache
     candidate_TOW_anchor::Int64
     """
     Whether the TOW reference was replaced by a confirmed candidate since the
-    last promotion, so that `data.TOW` no longer predicts it (see `predicted_TOW`)
+    last promotion, so that a HOW following it no longer vouches for the
+    timeline of `data` (see `data_tow_is_vouched`)
     """
     tow_reference_is_replaced::Bool
     """
@@ -456,6 +457,12 @@ struct GPSL1CACache <: AbstractGNSSCache
     `predicted_TOW`)
     """
     data_tow_is_vouched::Bool
+    """
+    Syncs in a row whose HOW passed neither the TOW screen nor any other test
+    that makes it fresh (see `read_how_word`); enough of them drop the subframe
+    grid and search again (see `drain_after_sync!`)
+    """
+    syncs_without_fresh_TOW::Int
     """
     Preallocated containers `raw_data` and `data` are decoded into
     """
@@ -478,6 +485,7 @@ function GPSL1CACache(old_data::Vector{VotedGPSLNAVData} = VotedGPSLNAVData[])
         false,
         false,
         true,
+        0,
         DataStorage{GPSLNAVData}(),
     )
 end
@@ -491,6 +499,7 @@ end
     tow_reference_is_replaced = cache.tow_reference_is_replaced,
     tow_is_vouched = cache.tow_is_vouched,
     data_tow_is_vouched = cache.data_tow_is_vouched,
+    syncs_without_fresh_TOW = cache.syncs_without_fresh_TOW,
 )
     GPSL1CACache(
         cache.soft_buffer,
@@ -502,6 +511,7 @@ end
         tow_reference_is_replaced,
         tow_is_vouched,
         data_tow_is_vouched,
+        syncs_without_fresh_TOW,
         cache.storage,
     )
 end
@@ -524,10 +534,96 @@ function Base.:(==)(a::GPSL1CACache, b::GPSL1CACache)
         a.candidate_TOW_anchor == b.candidate_TOW_anchor &&
         a.tow_reference_is_replaced == b.tow_reference_is_replaced &&
         a.tow_is_vouched == b.tow_is_vouched &&
-        a.data_tow_is_vouched == b.data_tow_is_vouched
+        a.data_tow_is_vouched == b.data_tow_is_vouched &&
+        a.syncs_without_fresh_TOW == b.syncs_without_fresh_TOW
 end
 
 packed_buffer_type(::GNSSDecoderState{<:GPSLNAVData}) = UInt320
+
+"""
+    is_plausible_sync(state::GNSSDecoderState{<:GPSLNAVData}, buffer) -> Bool
+
+LNAV subframe sync is two gates. `try_sync` (the default) asks for the preamble
+at both ends of the 308-symbol window, both upright or both inverted; this asks
+for the window behind it to look like a subframe (`looks_like_subframe`).
+
+The preamble alone is not enough. The TLM word is the same in every subframe,
+so a TLM that holds the preamble (or its inverse) at some offset puts a false
+preamble pair 300 symbols apart into every subframe: the PRN 25 stream of the
+tests has one 20 symbols in, and about 15 % of all TLM contents have one, 5 to
+23 symbols in. A decoder that meets the false pair first — a cold start, a
+reset or a symbol slip in the first 20 or so symbols of a subframe — syncs on
+it, and `drain_after_sync!` then keeps it on that grid, since the window tested
+next is the false pair of the next subframe. Rejected here, the window keeps
+sliding instead, and the true pair follows within the subframe.
+"""
+function is_plausible_sync(state::GNSSDecoderState{<:GPSLNAVData}, buffer)
+    constants = state.constants
+    # `try_sync` matched the preamble at the newest end, upright or inverted.
+    is_inverted = buffer & calc_preamble_mask(constants) != constants.preamble
+    looks_like_subframe(constants, is_inverted ? ~buffer : buffer)
+end
+
+"""
+    looks_like_subframe(constants, buffer) -> Bool
+
+Whether the polarity-resolved window `buffer`, which carries the preamble at
+both ends, is a subframe: its HOW passes parity and the structural checks of
+`is_well_formed_HOW`, and its word 10 ends in the two zero bits that the ICD
+solves for there as in the HOW (IS-GPS-200N 20.3.5.2).
+
+At a false preamble pair inside the TLM this accepts about 1 window in 33000,
+and 1 in 300 for the worst false pair (measured over the 500 false pairs,
+upright and inverted, of 3000 random TLM contents, 600 subframes each). The
+HOW alone accepts 1 in 4500, as its parity and its structural checks read HOW
+bits that change from one subframe to the next. The two bits of word 10 add a
+fixed test: at a false offset they are two TLM bits, so three false pairs in
+four never pass it.
+
+What a genuine subframe loses here under noise is little. One whose HOW fails
+decodes nothing anyway (see `read_how_word`), so only the two bits of word 10
+cost a subframe that would otherwise have decoded, with twice the bit error
+rate; and the time-reference counter runs on across a rejected sync, which therefore
+stays on the grid. The TLM is no use as a further test: a TLM failing parity
+would cost a subframe whose words all decode, and TLM parity *or* HOW parity,
+the test that loses fewest subframes, accepts 1 false window in 37.
+"""
+looks_like_subframe(constants::GPSL1CAConstants, buffer) =
+    first(decode_how_word(constants, buffer)) &&
+    get_bits(get_word(buffer, constants, 10), 30, 29, 2) == 0
+
+# Syncs in a row without a fresh HOW after which `drain_after_sync!` drops the
+# subframe grid. A cold start or a slip that the counter alignment cannot vouch
+# for costs one such sync on the true grid, and a wrong reference after a reset
+# up to two; three in a row there take wrong HOWs from noise as well.
+const LNAV_MAX_SYNCS_WITHOUT_FRESH_TOW = 3
+
+"""
+    drain_after_sync!(state::GNSSDecoderState{<:GPSLNAVData})
+
+As the default, which keeps the trailing preamble so that the next window tested
+is the next subframe — unless `LNAV_MAX_SYNCS_WITHOUT_FRESH_TOW` syncs in a row
+have brought no fresh HOW (see `read_how_word`). Then the grid itself is
+suspect: a false preamble pair that slipped through `is_plausible_sync` every
+time. Only the oldest symbol is dropped instead, so the window slides on symbol
+by symbol and meets whatever pair comes first.
+
+Dropping the grid of a genuine sync costs nothing: the subframe has been
+decoded already, and the true pair of the next subframe is still found when
+its last symbol arrives. The windows in between are merely tested as well.
+"""
+function drain_after_sync!(state::GNSSDecoderState{<:GPSLNAVData})
+    deque = soft_buffer(state)
+    if state.cache.syncs_without_fresh_TOW >= LNAV_MAX_SYNCS_WITHOUT_FRESH_TOW
+        isempty(deque) || popfirst!(deque)
+        return state
+    end
+    n_drop = min(LNAV_SYMBOLS_PER_SUBFRAME, length(deque))
+    for _ = 1:n_drop
+        popfirst!(deque)
+    end
+    return state
+end
 
 function is_subframe1_decoded(data::GPSLNAVData)
     !isnothing(data.WN) &&
@@ -723,6 +819,7 @@ function reset_decoder_state!(state::GNSSDecoderState{<:GPSLNAVData})
             candidate_TOW_anchor = -1,
             tow_reference_is_replaced = false,
             tow_is_vouched = false,
+            syncs_without_fresh_TOW = 0,
         ),
         num_bits_since_time_reference = nothing,
     )
@@ -742,6 +839,7 @@ function clear_satellite_cache(cache::GPSL1CACache)
         tow_reference_is_replaced = false,
         tow_is_vouched = false,
         data_tow_is_vouched = true,
+        syncs_without_fresh_TOW = 0,
     )
 end
 
@@ -777,14 +875,15 @@ function check_gpsl1_parity(word::Unsigned, prev_29 = false, prev_30 = false)
     computed_parity_bits == get_bits(word, 30, 25, 6)
 end
 
-function get_word(buffer, state::GNSSDecoderState{<:GPSLNAVData}, word_number::Int)
-    num_words = Int(state.constants.sync_unit_length / state.constants.word_length)
+get_word(buffer, state::GNSSDecoderState{<:GPSLNAVData}, word_number::Int) =
+    get_word(buffer, state.constants, word_number)
+
+function get_word(buffer, constants::GPSL1CAConstants, word_number::Int)
+    num_words = Int(constants.sync_unit_length / constants.word_length)
     word =
-        buffer >> UInt(
-            state.constants.word_length * (num_words - word_number) +
-            state.constants.preamble_length,
-        )
-    UInt(word & (UInt(1) << UInt(state.constants.word_length) - UInt(1)))
+        buffer >>
+        UInt(constants.word_length * (num_words - word_number) + constants.preamble_length)
+    UInt(word & (UInt(1) << UInt(constants.word_length) - UInt(1)))
 end
 
 function can_decode_word(
@@ -925,6 +1024,23 @@ is_well_formed_HOW(how, TOW_count, subframe_id) =
     TOW_count <= LNAV_MAX_TOW_COUNT &&
     subframe_id == mod(TOW_count - 1, 5) + 1
 
+# The HOW of the subframe in the polarity-resolved `buffer`: whether it passes
+# parity and `is_well_formed_HOW`, its data bits, its TOW count and its
+# subframe ID.
+function decode_how_word(constants::GPSL1CAConstants, buffer)
+    tlm = get_word(buffer, constants, 1)
+    how = get_word(buffer, constants, 2)
+    prev_29 = get_bit(tlm, 30, 29)
+    prev_30 = get_bit(tlm, 30, 30)
+    how_data = prev_30 ? ~how : how
+    TOW_count = Int64(get_bits(how_data, 30, 1, 17))
+    subframe_id = Int(get_bits(how_data, 30, 20, 3))
+    is_valid_how =
+        check_gpsl1_parity(how, prev_29, prev_30) &&
+        is_well_formed_HOW(how, TOW_count, subframe_id)
+    return is_valid_how, how_data, TOW_count, subframe_id
+end
+
 """
     read_how_word(state, buffer)
 
@@ -965,19 +1081,18 @@ touches the reference: clearing it would leave the next subframe unscreened.
 Such a HOW also leaves a candidate anchored to the running counter in place, so
 the confirmation spans the gap; a candidate without an anchor is only good for
 the sync right after it. A HOW failing parity or the structural checks has no
-trustworthy subframe ID either, so the subframe's words are not decoded.
+trustworthy subframe ID either, so the subframe's words are not decoded. (In
+the decode loop such a HOW does not get here at all: `is_plausible_sync`
+rejects its sync. A gap in the syncs only ever makes an honest HOW fail the
+screen, as for a missed preamble in `elapsed_since`.)
+
+Every sync whose HOW is not fresh counts towards `syncs_without_fresh_TOW`,
+which a fresh one clears; see `drain_after_sync!` for what too many of them
+in a row do.
 """
 function read_how_word(state, buffer)
-    tlm = get_word(buffer, state, 1)
-    how = get_word(buffer, state, 2)
-    prev_29 = get_bit(tlm, 30, 29)
-    prev_30 = get_bit(tlm, 30, 30)
-    how_data = prev_30 ? ~how : how
-    TOW_count = Int64(get_bits(how_data, 30, 1, 17))
-    subframe_id = Int(get_bits(how_data, 30, 20, 3))
-    is_valid_how =
-        check_gpsl1_parity(how, prev_29, prev_30) &&
-        is_well_formed_HOW(how, TOW_count, subframe_id)
+    is_valid_how, how_data, TOW_count, subframe_id =
+        decode_how_word(state.constants, buffer)
 
     cache = state.cache
     num_bits = state.num_bits_since_time_reference
@@ -1032,6 +1147,7 @@ function read_how_word(state, buffer)
         # for that timeline, unless the reference has been replaced since.
         data_tow_is_vouched = cache.data_tow_is_vouched ||
                               follows_reference && !cache.tow_reference_is_replaced,
+        syncs_without_fresh_TOW = is_fresh ? 0 : cache.syncs_without_fresh_TOW + 1,
     )
 
     raw_data = if tow_is_new
@@ -1064,6 +1180,66 @@ carried-over TOW, so `validate_data` promotes only on a fresh one.
 is_TOW_from_this_subframe(state::GNSSDecoderState{<:GPSLNAVData}) =
     state.cache.tow_is_new && state.cache.tow_is_confirmed
 
+"""
+    align_time_reference_counter(state, buffer, offset)
+
+Keep the time-reference counter on the subframe grid of the validated `data`, so that
+`data.TOW` plus the counter never reports a time that the sync just showed to
+be wrong.
+
+Promotion anchors the counter `preamble_length` symbols past a subframe
+boundary, so while `data` is validated every sync on the true grid reads it on
+the 300-symbol grid. A sync off it means that symbols were dropped or inserted
+since (a slip): the counter, and with it the reported time, is off by the
+distance `offset` to the nearest grid point (`counter_offset`). The sync's HOW
+decides what to do:
+
+  - If it carries the TOW that `data` predicts for that grid point, the slip
+    happened in the symbol stream, and the counter is moved onto the grid. The
+    reported time is right again, and so is every elapsed-symbol count the TOW
+    screen takes from an anchor laid before the slip (`elapsed_since`,
+    `predicted_TOW`), so `data` stays available.
+  - Otherwise `data` is withdrawn (as after a reset, but keeping the TOW
+    reference and the votes) until the next promotion re-anchors the counter.
+    That HOW may be wrong (noise) or may come from a false sync that slipped
+    through `is_plausible_sync`; snapping onto either would make a wrong time
+    look validated.
+
+The HOW is the one test here, and a strong one: a false window passes
+`is_plausible_sync` with probability about 1/33000, and its HOW then meets the
+prediction with about 2^-17, while an honest one meets it whatever the size of
+the slip. So the counter is moved by any distance up to half a subframe, rather
+than only by a few symbols.
+
+Before the first promotion and after a reset there is no grid to keep: the
+counter is not reported then, and the TOW screen compares anchors that the
+same, possibly slipped, counter laid.
+"""
+function align_time_reference_counter(state, buffer, offset::Int)
+    TOW = state.data.TOW
+    num_bits = state.num_bits_since_time_reference
+    # `counter_offset` is nonzero only with both set.
+    (isnothing(TOW) || isnothing(num_bits)) && return state
+    is_valid_how, _, TOW_count, _ = decode_how_word(state.constants, buffer)
+    subframes =
+        (num_bits - state.constants.preamble_length - offset) ÷ LNAV_SYMBOLS_PER_SUBFRAME
+    if is_valid_how && TOW_count * 6 == mod(TOW + 6 * subframes, SECONDS_PER_WEEK)
+        return GNSSDecoderState(state; num_bits_since_time_reference = num_bits - offset)
+    end
+    return GNSSDecoderState(state; data = GPSLNAVData())
+end
+
+# Signed distance, in [-150, 150), from the time-reference counter to the subframe grid
+# of the validated `data`; 0 without validated data. `align_time_reference_counter`
+# runs only when this is nonzero, so a sync on the grid leaves the state as it is.
+function counter_offset(state)
+    num_bits = state.num_bits_since_time_reference
+    (isnothing(state.data.TOW) || isnothing(num_bits)) && return 0
+    elapsed = num_bits - state.constants.preamble_length
+    return mod(elapsed + LNAV_SYMBOLS_PER_SUBFRAME ÷ 2, LNAV_SYMBOLS_PER_SUBFRAME) -
+           LNAV_SYMBOLS_PER_SUBFRAME ÷ 2
+end
+
 function read_tlm_and_how_words(state, buffer)
     state = can_decode_word(state, buffer, 1) do tlm_word, state
         integrity_status_flag = get_bit(tlm_word, 30, 23)
@@ -1073,6 +1249,10 @@ function read_tlm_and_how_words(state, buffer)
 end
 
 function decode_sync_unit(state::GNSSDecoderState{<:GPSLNAVData}, buffer)
+    offset = counter_offset(state)
+    if offset != 0
+        state = align_time_reference_counter(state, buffer, offset)
+    end
     state = read_tlm_and_how_words(state, buffer)
     subframe_id = state.raw_data.last_subframe_id
 
@@ -1681,15 +1861,14 @@ end
 # order the broadcast (see `compare_data`). The counter is re-anchored to
 # `preamble_length` at every promotion, so once `data` is validated it counts
 # the symbols since the subframe `data.TOW` stamps, and the TOW can only have
-# advanced by 6 s per 300 of them. Off that grid no subframe can start, so no
-# TOW matches the -1 returned there.
+# advanced by 6 s per 300 of them. `align_time_reference_counter` keeps the counter on
+# that grid at every sync, or withdraws `data`; should it be off the grid all
+# the same, no subframe can start there, so no TOW matches the -1 returned.
 #
 # Once the TOW reference has been replaced by a confirmed candidate
-# (`read_how_word`), the counter may have left the grid: after a symbol slip,
-# say, which the next promotion re-anchors. The prediction then rounds the
-# elapsed symbols to whole subframes, which the honest TOW still meets after a
-# slip of a few symbols, while a wrong pair of HOWs that happen to agree does
-# not, and cannot take over the votes of the established data.
+# (`read_how_word`), the honest TOW still meets the prediction, while a wrong
+# pair of HOWs that happen to agree does not, and cannot take over the votes
+# of the established data.
 #
 # There is no prediction before the first promotion and after a reset (no
 # counter), nor while the `data` promoted from the first HOW after a reset is
@@ -1701,13 +1880,8 @@ function predicted_TOW(state)
     (isnothing(TOW) || isnothing(num_bits)) && return nothing, true
     state.cache.data_tow_is_vouched || return nothing, false
     elapsed = num_bits - state.constants.preamble_length
-    subframes = if state.cache.tow_reference_is_replaced
-        fld(elapsed + LNAV_SYMBOLS_PER_SUBFRAME ÷ 2, LNAV_SYMBOLS_PER_SUBFRAME)
-    else
-        (elapsed >= 0 && elapsed % LNAV_SYMBOLS_PER_SUBFRAME == 0) || return -1, true
-        elapsed ÷ LNAV_SYMBOLS_PER_SUBFRAME
-    end
-    return mod(TOW + 6 * subframes, SECONDS_PER_WEEK), true
+    (elapsed >= 0 && elapsed % LNAV_SYMBOLS_PER_SUBFRAME == 0) || return -1, true
+    return mod(TOW + 6 * (elapsed ÷ LNAV_SYMBOLS_PER_SUBFRAME), SECONDS_PER_WEEK), true
 end
 
 # Promote `raw_data` to validated `data`, re-anchoring the time-reference counter to

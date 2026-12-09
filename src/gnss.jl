@@ -828,7 +828,9 @@ sync unit, in either polarity; see `detect_preamble_pair`), hard-slice the deque
 packed-bit buffer via `pack_buffer` and return it, else `nothing`. Returning the buffer
 lets the caller reuse it and keeps it out of mutable cache state.
 
-Signals override it where they sync differently (e.g. GPS L1C-D's TOI BCH match).
+Signals override it where they sync differently (e.g. GPS L1C-D's TOI BCH match). A check
+on the window behind a match, cheap only next to the per-symbol cost, belongs in
+`is_plausible_sync` instead.
 """
 function try_sync(state::GNSSDecoderState)
     # Match the preamble at either end first and pack the whole window only on a match:
@@ -844,6 +846,20 @@ function try_sync(state::GNSSDecoderState)
     ) && return nothing
     return pack_buffer(state)
 end
+
+"""
+    is_plausible_sync(state, sync) -> Bool
+
+Per-signal check on a sync that `try_sync` found, run by the decode loop before it takes the
+sync: on `false` the window slides on, as if `try_sync` had found nothing. The default takes
+every sync.
+
+A separate hook rather than part of `try_sync`, for speed: `try_sync` runs once per symbol
+and is not inlined into the loop, so anything it calls after a match still slows every
+symbol that does not match (on GPS L1 C/A, from 7.5 to 7.9 ns per symbol on noise). Here it
+costs nothing until a sync is found.
+"""
+is_plausible_sync(state::GNSSDecoderState, sync) = true
 
 """
     detect_preamble_pair(deque, preamble, preamble_length, sync_unit_length)
@@ -1054,9 +1070,9 @@ end
 
 The per-symbol half of [`decode!`](@ref): push `soft_bits[first:last]` onto `state`'s
 soft-bit buffer one at a time, counting them in `num_bits_since_time_reference` (the
-running counter, or `nothing` before the first sync), until `try_sync` finds a sync.
-Returns the index of the next unconsumed symbol, the sync buffer (`nothing` if the symbols
-ran out) and the updated count.
+running counter, or `nothing` before the first sync), until `try_sync` finds a sync that
+`is_plausible_sync` takes. Returns the index of the next unconsumed symbol, the sync buffer
+(`nothing` if the symbols ran out) and the updated count.
 
 It never rebuilds `state`, which keeps it cheap: `state` holds the decoded data inline, and
 a loop reassigning it copies it every iteration. No `try_sync` hook reads the counter, so
@@ -1076,7 +1092,9 @@ function push_until_sync!(
         end
         if is_enough_buffered_symbols_to_decode(state)
             buffer = try_sync(state)
-            isnothing(buffer) || return (i + 1, buffer, num_bits_since_time_reference)
+            if !isnothing(buffer) && is_plausible_sync(state, buffer)
+                return (i + 1, buffer, num_bits_since_time_reference)
+            end
         end
     end
     return (last + 1, nothing, num_bits_since_time_reference)

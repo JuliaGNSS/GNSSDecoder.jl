@@ -47,13 +47,16 @@ end
     @test constants.word_length == 30
     @test constants.sync_unit_length == 300
 
-    # Build a 308-symbol soft buffer: preamble | 292 zeros | preamble.
+    # A 308-symbol soft buffer: the first subframe of the test capture and the
+    # preamble of the next.
     # Use the package's UInt320 directly to avoid promotion mismatches against
     # the Main.UInt320 created by `BitIntegers.@define_integers 320` above —
     # those have distinct identities even though both are 320-bit primitives.
     PUInt320 = GNSSDecoder.UInt320
+    subframe_window = PUInt320(GPSL1DATA[1] >> UInt(4000 - 308))
+    window_mask = PUInt320(1) << UInt(308) - PUInt320(1)
     decoder = GPSL1CADecoderState(1)
-    raw_buffer = PUInt320(constants.preamble) << UInt(300) + PUInt320(constants.preamble)
+    raw_buffer = subframe_window
     foreach(s -> GNSSDecoder.push_soft_bit!(decoder, s), to_soft_symbols(raw_buffer, 308))
     @test GNSSDecoder.is_enough_buffered_symbols_to_decode(decoder) == true
     # try_sync returns the packed buffer on a match (or nothing), rather than
@@ -65,15 +68,24 @@ end
     @test state.is_polarity_inverted == false
     @test resolved_buffer == raw_buffer
 
-    # Inverted preamble: every bit flipped (180° polarity)
+    # Inverted: every bit flipped (180° polarity)
     decoder = GPSL1CADecoderState(1)
-    raw_buffer = PUInt320(~constants.preamble) << UInt(300) + PUInt320(~constants.preamble)
+    raw_buffer = ~subframe_window & window_mask
     foreach(s -> GNSSDecoder.push_soft_bit!(decoder, s), to_soft_symbols(raw_buffer, 308))
     buffer = GNSSDecoder.try_sync(decoder)
     @test buffer == raw_buffer
     state, resolved_buffer = GNSSDecoder.complement_buffer_if_necessary(decoder, buffer)
     @test state.is_polarity_inverted == true
-    @test resolved_buffer == ~raw_buffer
+    @test resolved_buffer & window_mask == subframe_window
+
+    # A preamble at both ends is not enough: the window must hold a HOW that
+    # passes parity and the structural checks, in either polarity.
+    @test GNSSDecoder.is_plausible_sync(decoder, buffer)
+    @test GNSSDecoder.is_plausible_sync(decoder, subframe_window)
+    for pattern in (constants.preamble, ~constants.preamble)
+        bare = PUInt320(pattern) << UInt(300) + PUInt320(pattern)
+        @test !GNSSDecoder.is_plausible_sync(decoder, bare)
+    end
 
     # get_word reads the polarity-resolved buffer that decode_sync_unit
     # sees after sync. Pass a known buffer and check the word extraction.
@@ -549,25 +561,26 @@ end
             num_bits_since_time_reference = 309,
         )
         @test GNSSDecoder.confirm_data(off_grid).data == base_data
-        # ...unless the TOW reference was replaced by a confirmed candidate
-        # since the promotion (a symbol slip): then the elapsed symbols are
-        # rounded to whole subframes, and the promotion re-anchors.
-        slipped = GNSSDecoder.GNSSDecoderState(
-            off_grid;
+        # (`align_time_reference_counter` keeps the counter on that grid at every
+        # sync, so the decode loop never gets here off it.) The honest TOW
+        # still meets the prediction after the TOW reference was replaced by
+        # a confirmed candidate, and the promotion clears the flag...
+        replaced = GNSSDecoder.GNSSDecoderState(
+            at_next;
             cache = GNSSDecoder.GPSL1CACache(
                 established();
                 tow_reference_is_replaced = true,
             ),
         )
-        result = GNSSDecoder.confirm_data(slipped)
+        result = GNSSDecoder.confirm_data(replaced)
         @test result.data.TOW == next.TOW
         @test result.num_bits_since_time_reference == 8
         @test !result.cache.tow_reference_is_replaced
-        # A wrong pair of HOWs that agree with each other replaces the
-        # reference just the same, but does not meet the rounded prediction,
-        # so it cannot take over the established votes.
+        # ...while a wrong pair of HOWs that agree with each other replaces
+        # the reference just the same, but does not meet the prediction, so it
+        # cannot take over the established votes.
         wrong_pair = GNSSDecoder.GNSSDecoderState(
-            slipped;
+            replaced;
             cache = GNSSDecoder.GPSL1CACache(
                 established();
                 tow_reference_is_replaced = true,
@@ -1152,6 +1165,164 @@ end
         end
         @test state.data.TOW == true_time(43400 + 9)
     end
+
+    # The TLM of this stream reads the preamble at its bits 21-28, so every
+    # subframe carries a false preamble pair 300 symbols apart, 20 symbols in.
+    # A decoder that meets it before the true pair must not sync on it, or it
+    # stays on that grid with every HOW failing.
+    tlm = subframe(last_count + 1)[1:30]
+    @test tlm[21:28] == preamble
+    counts = (last_count+1):(last_count+12)
+    stream = [subframe(c) for c in counts]
+    # The time reported once the decoder has seen the preamble of the
+    # subframe after `count` (so that it has synced on `count` itself), in a
+    # copy, so as not to disturb the decoder.
+    function reported_after(state, count; inverted = false)
+        probe = decode!(copy(state), soft(inverted ? .!preamble : preamble), 8)
+        (reported_time(probe), mod(true_time(count) + 8 // 50, 604800))
+    end
+    function run_stream(state, subframes; inverted = false)
+        times = Any[]
+        for (count, sf) in zip(counts, subframes)
+            state = decode!(state, soft(inverted ? .!sf : sf), length(sf))
+            push!(times, reported_after(state, count; inverted))
+        end
+        state, times
+    end
+    is_right((reported, truth)) = reported == truth
+    is_never_wrong(times) = all(((r, t),) -> isnothing(r) || r == t, times)
+    polarities = (("upright", false), ("inverted", true))
+    slips = (("dropped", deleteat!), ("inserted", (sf, p) -> insert!(sf, p, !sf[p])))
+
+    @testset "a cold start at every offset into a subframe ($polarity)" for (
+            polarity,
+            inverted,
+        ) in polarities
+
+        for offset = 0:299
+            subframes = [stream[1][(offset+1):end], stream[2:end]...]
+            _, times = run_stream(GPSL1CADecoderState(25), subframes; inverted)
+            @test is_never_wrong(times)
+            # Subframes 1-3 and two HOWs, so data with the fourth sync at the
+            # latest, the first subframe being cut.
+            @test all(is_right, times[5:end])
+        end
+    end
+
+    @testset "a reset at every offset into a subframe" begin
+        established = run_stream(from_prefix(), stream[1:2])[1]
+        for offset = 0:299
+            state = decode!(copy(established), soft(stream[3][1:offset]), offset)
+            state = reset_decoder_state!(state)
+            rest = [stream[3][(offset+1):end], stream[4:end]...]
+            times = Any[]
+            for (count, sf) in zip(counts[3:end], rest)
+                state = feed(state, sf)
+                push!(times, reported_after(state, count))
+            end
+            @test is_never_wrong(times)
+            # The subframes are kept, so data returns with the first HOW.
+            @test all(is_right, times[2:end])
+        end
+    end
+
+    # A slip is invisible until the next sync, where the HOW the established
+    # data predicts moves the counter back onto the grid.
+    @testset "one symbol $what at every position ($polarity)" for (what, slip) in slips,
+        (polarity, inverted) in polarities
+
+        established = decode!(
+            GPSL1CADecoderState(25),
+            soft(inverted ? .!prefix : prefix),
+            length(prefix),
+        )
+        for position = 1:300
+            subframes = copy(stream)
+            subframes[3] = slip(copy(stream[3]), position)
+            state, times = run_stream(copy(established), subframes; inverted)
+            @test all(is_right, times[1:2])
+            # From the next sync on, right, and never withdrawn.
+            @test all(is_right, times[4:end])
+            @test state.data.TOW == 6 * (counts[end] - 1)
+        end
+    end
+end
+
+@testset "GPS L1 C/A time-reference counter alignment" begin
+    data = GNSSDecoder.GPSLNAVData(; TOW = 6 * 43334)
+    established =
+        GNSSDecoderState(GPSL1CADecoderState(25); data, num_bits_since_time_reference = 308)
+    align(state, buffer) = GNSSDecoder.align_time_reference_counter(
+        state,
+        buffer,
+        GNSSDecoder.counter_offset(state),
+    )
+    # Encodes the TLM (preamble, zero message) and a HOW for `count` into a
+    # packed 308-symbol window, the rest zero.
+    function window_with_how(count)
+        tlm = UInt(0x8b) << 22
+        tlm |= first(p for p = UInt(0):UInt(63) if GNSSDecoder.check_gpsl1_parity(tlm | p))
+        id = mod(count - 1, 5) + 1
+        source = UInt(count) << 7 | UInt(id) << 2
+        how = first(
+            w for t = UInt(0):UInt(3), p = UInt(0):UInt(63) for
+            w in ((isodd(tlm) ? ~(source | t) & 0xFFFFFF : source | t) << 6 | p,) if
+            w & 3 == 0 && GNSSDecoder.check_gpsl1_parity(w, isodd(tlm >> 1), isodd(tlm))
+        )
+        GNSSDecoder.UInt320(tlm) << UInt(278) | GNSSDecoder.UInt320(how) << UInt(248)
+    end
+    @test first(GNSSDecoder.decode_how_word(established.constants, window_with_how(43335)))
+    # On the grid, nothing to do.
+    @test GNSSDecoder.counter_offset(established) == 0
+    @test align(established, window_with_how(43335)) == established
+    # One symbol dropped, or one inserted, since the promotion: the predicted
+    # HOW moves the counter back onto the grid.
+    for (counter, aligned) in ((307, 308), (309, 308), (907, 908), (450, 308))
+        slipped = GNSSDecoderState(established; num_bits_since_time_reference = counter)
+        count = 43334 + (aligned - 8) ÷ 300
+        result = align(slipped, window_with_how(count))
+        @test result.num_bits_since_time_reference == aligned
+        @test result.data == data
+        # Any other HOW leaves the counter off the grid, so `data` is
+        # withdrawn until the next promotion.
+        result = align(slipped, window_with_how(count + 5))
+        @test result.num_bits_since_time_reference == counter
+        @test isnothing(result.data.TOW)
+    end
+    # Without validated data there is no grid to keep.
+    unvalidated = GNSSDecoderState(
+        established;
+        data = GNSSDecoder.GPSLNAVData(),
+        num_bits_since_time_reference = 309,
+    )
+    @test GNSSDecoder.counter_offset(unvalidated) == 0
+    @test align(unvalidated, window_with_how(43400)) == unvalidated
+end
+
+@testset "GPS L1 C/A drops a grid that brings no fresh HOW" begin
+    state = GPSL1CADecoderState(25)
+    foreach(s -> GNSSDecoder.push_soft_bit!(state, s), ones(Float32, 308))
+    # As the default: the next window tested is the next subframe...
+    for misses = 0:(GNSSDecoder.LNAV_MAX_SYNCS_WITHOUT_FRESH_TOW-1)
+        state = GNSSDecoderState(
+            state;
+            cache = GNSSDecoder.GPSL1CACache(state.cache; syncs_without_fresh_TOW = misses),
+        )
+        GNSSDecoder.drain_after_sync!(state)
+        @test GNSSDecoder.num_symbols_buffered(state) == 8
+        foreach(s -> GNSSDecoder.push_soft_bit!(state, s), ones(Float32, 300))
+    end
+    # ...until too many syncs in a row brought no fresh HOW: then the window
+    # slides on by one symbol.
+    state = GNSSDecoderState(
+        state;
+        cache = GNSSDecoder.GPSL1CACache(
+            state.cache;
+            syncs_without_fresh_TOW = GNSSDecoder.LNAV_MAX_SYNCS_WITHOUT_FRESH_TOW,
+        ),
+    )
+    GNSSDecoder.drain_after_sync!(state)
+    @test GNSSDecoder.num_symbols_buffered(state) == 307
 end
 
 @testset "GPS L1 C/A reset_decoder_state" begin
