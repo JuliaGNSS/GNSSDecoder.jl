@@ -1123,32 +1123,45 @@ end
     end
 
     # The price of the fast reacquisition: a wrong HOW right after a reset
-    # meets no reference to fail against.
-    @testset "a wrong HOW right after a reset ($direction)" for (direction, Δ) in (
-        ("ahead", 31665),
-        ("behind", -1000),
+    # meets no reference to fail against, only the curve-fit interval of the
+    # kept ephemeris (its `t_oe` is 1.8 h ahead of the stream here).
+    @testset "a wrong HOW right after a reset ($case)" for (case, Δ) in (
+        ("far ahead", 31665),
+        ("ahead within the fit interval", 300),
+        ("behind within the fit interval", -1000),
     )
         state = reset_decoder_state!(from_prefix())
         steps = [wrong(1; Δ), (ok(k) for k = 2:12)...]
         state, times = run_scenario(state, steps)
-        if Δ > 0
+        is_wrong((reported, truth)) = !isnothing(reported) && reported != truth
+        if case == "ahead within the fit interval"
             # A TOW ahead of the established data inherits its votes and is
             # promoted. The next two honest HOWs replace the reference, and
             # their data wins the votes back at once.
-            @test count(
-                ((reported, truth),) -> !isnothing(reported) && reported != truth,
-                times,
-            ) == 2
+            @test count(is_wrong, times) == 2
             @test all(((reported, truth),) -> reported == truth, times[4:end])
         else
-            # One behind it does not match the established entry, so it is
-            # never promoted; `data` returns once subframes 1-3 are in again.
-            @test all(
-                ((reported, truth),) -> isnothing(reported) || reported == truth,
-                times,
-            )
+            # Out of the fit interval it is not trusted on its own; one behind
+            # the established entry is, but does not match it, so it is never
+            # promoted. Either way `data` returns with the honest HOWs.
+            @test !any(is_wrong, times)
         end
         @test state.data.TOW == 6 * (last_count + 11)
+    end
+
+    # An ephemeris kept across a long outage no longer vouches for the first HOW
+    # after the reset, which then waits for a second one, as at a cold start.
+    @testset "a reset after a long outage" begin
+        later = last_count + 3600   # 6 h on, past the fit interval
+        state = reset_decoder_state!(from_prefix())
+        steps = [(later + k, subframe(later + k)) for k = 1:6]
+        state, times = run_scenario(state, steps)
+        @test all(((reported, truth),) -> isnothing(reported) || reported == truth, times)
+        @test isnothing(times[2][1])   # the first HOW alone is not trusted...
+        @test times[3][1] == times[3][2]   # ...the second confirms it
+        # In the fit interval, the first HOW alone brings `data` back.
+        state, times = run_scenario(reset_decoder_state!(from_prefix()), [ok(1), ok(2)])
+        @test times[2][1] == times[2][2]
     end
 
     @testset "F: random well-formed HOWs at a cold start" begin
