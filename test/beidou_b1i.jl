@@ -308,9 +308,25 @@ using GNSSDecoder: BeiDouDNAVAlmanac
         # Neither the rejected subframe's payload nor a promotion built on it.
         @test isnothing(state.raw_data.M_0)
         @test state.data == BeiDouDNAVData()
-        # And rejecting must not re-open the gate: the *next* subframe is still
-        # screened against the last accepted SOW, two subframes back.
+        # Before the time-reference counter runs, the held SOW is itself unproven, so a
+        # rejection clears it and the next honest subframe is accepted fresh.
         @test state.raw_data.SOW == SOW0 + 12
+        @test isnothing(state.num_bits_since_time_reference)
+    end
+
+    @testset "A wrong first SOW does not lock out the honest ones" begin
+        # The first SOW is accepted unscreened. Held after it failed the screen, a wrong
+        # one (a false sync, a two-error mis-correction) rejected every honest SOW that
+        # was not up to `DNAV_MAX_SOW_GAP` seconds after it: here for about a day.
+        wrong_sf1 = dnav_test_encode_subframe(
+            dnav_test_d1_subframe1_content(; merge(d1_sf1, (SOW = SOW0 + 86400,))...),
+        )
+        cycles = (d1_cycle(6)..., d1_cycle(6 + D1_CYCLE_SPAN)...)
+        state = BeiDouB1IDecoderState(20)
+        symbols = dnav_test_soft_symbols(wrong_sf1, cycles...)
+        state = decode!(state, symbols, length(symbols))
+        @test has_positioning_data(state)
+        @test state.data.SOW == SOW0 + 6 + D1_CYCLE_SPAN + 12
     end
 
     @testset "t_oe halves are only paired across adjacent subframes 2 and 3" begin
@@ -334,6 +350,23 @@ using GNSSDecoder: BeiDouDNAVAlmanac
         # assembled and nothing is promoted.
         @test isnothing(state.raw_data.t_oe)
         @test state.data == BeiDouDNAVData()
+    end
+
+    @testset "A rejected subframe between subframes 2 and 3 breaks the t_oe pairing" begin
+        # The rejected subframe may have been the real subframe 3 of this frame: the
+        # stored MSBs then belong to a subframe 2 that is not adjacent to the next
+        # subframe 3.
+        rejected = dnav_test_encode_subframe(
+            dnav_test_d1_subframe1_content(; merge(d1_sf1, (SOW = SOW0 + 5000,))...),
+        )
+        late_sf3 = dnav_test_encode_subframe(
+            dnav_test_d1_subframe3_content(; merge(d1_sf3, (SOW = SOW0 + 18,))...),
+        )
+        state = BeiDouB1IDecoderState(20)
+        symbols = dnav_test_soft_symbols(sf1, sf2, rejected, late_sf3)
+        state = decode!(state, symbols, length(symbols))
+        @test !isnothing(state.raw_data.t_oe_lsb15)   # subframe 3 itself was decoded
+        @test isnothing(state.raw_data.t_oe)
     end
 
     @testset "No sync on corrupted trailing preamble" begin

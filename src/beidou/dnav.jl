@@ -830,10 +830,17 @@ end
 # Screen and store a freshly decoded SOW (with its time-reference counter anchor) in
 # `raw_data`.
 #
-# A SOW that fails the screen leaves the previously accepted (SOW, anchor) pair in place.
-# Clearing it would defeat the screen: `is_plausible_dnav_SOW` accepts any SOW once
-# `prev_SOW` is `nothing`. Keeping the pair is safe because the elapsed-symbol prediction
-# spans any number of skipped subframes (`elapsed % 300 == 0`).
+# Once the time-reference counter runs, a SOW that fails the screen leaves the previously
+# accepted (SOW, anchor) pair in place. Clearing it would defeat the screen:
+# `is_plausible_dnav_SOW` accepts any SOW once `prev_SOW` is `nothing`. Keeping the pair is
+# safe because the counter was anchored by a promotion, i.e. a voted dataset, and the
+# elapsed-symbol prediction spans any number of skipped subframes (`elapsed % 300 == 0`).
+#
+# Before that, the pair is cleared instead. The held SOW is then only the first one decoded,
+# accepted unscreened: if it came from a false sync or a two-error BCH mis-correction,
+# keeping it would reject every honest SOW that is not up to `DNAV_MAX_SOW_GAP` seconds
+# after it, possibly for days. Clearing costs one subframe (the next honest SOW is accepted
+# fresh), as for GPS L1 C/A's TOW.
 #
 # Freshness is therefore carried by the `sow_is_fresh` cache flag raised on acceptance,
 # not by `SOW` being non-`nothing`; see `is_dnav_SOW_from_this_subframe`.
@@ -847,7 +854,17 @@ function store_dnav_SOW(state::GNSSDecoderState{<:BeiDouDNAVData}, content)
     )
     is_plausible =
         is_plausible_dnav_SOW(SOW_count, prev_SOW, elapsed, Int(get_bit_rate(state) / Hz))
-    is_plausible || return state
+    if !is_plausible
+        isnothing(num_bits_since_time_reference) || return state
+        return GNSSDecoderState(
+            state;
+            raw_data = BeiDouDNAVData(
+                state.raw_data;
+                SOW = nothing,
+                num_bits_since_time_reference_at_last_SOW = nothing,
+            ),
+        )
+    end
     # split: a Union keyword value takes the allocating kw path on Julia 1.10
     raw_data = @split_nothing num_bits_since_time_reference BeiDouDNAVData(
         state.raw_data;
@@ -1249,6 +1266,11 @@ end
 
 # ---- Frame dispatch --------------------------------------------------------------
 
+# A rejected subframe breaks the chain of decoded subframes: `decode_d1_subframe3` must not
+# pair its `t_oe` LSBs with the MSBs of a subframe 2 decoded before it.
+forget_last_subframe(state::GNSSDecoderState{<:BeiDouDNAVData}) =
+    GNSSDecoderState(state; raw_data = BeiDouDNAVData(state.raw_data; last_subframe_id = 0))
+
 function decode_sync_unit(state::GNSSDecoderState{<:BeiDouDNAVData}, buffer)
     # Clear the freshness flag first: it stays false unless `store_dnav_SOW` accepts a SOW
     # from this very subframe.
@@ -1256,7 +1278,8 @@ function decode_sync_unit(state::GNSSDecoderState{<:BeiDouDNAVData}, buffer)
         GNSSDecoderState(state; cache = BeiDouDNAVCache(state.cache; sow_is_fresh = false))
     content = decode_dnav_subframe_content(buffer, state.constants)
     fra_id = Int(dnav_bits(content, 16, 3))
-    fra_id in 1:5 || return state  # FraID 110/111 are reserved (Table 5-3)
+    # FraID 110/111 are reserved (Table 5-3)
+    fra_id in 1:5 || return forget_last_subframe(state)
     if GNSSSignals.is_beidou_geo(state.prn)
         # D2: the fundamental navigation data is in subframe 1 pages 1-10; subframes 2-4
         # and subframe 5 (120 pages) belong to the regional augmentation service and are
@@ -1275,7 +1298,7 @@ function decode_sync_unit(state::GNSSDecoderState{<:BeiDouDNAVData}, buffer)
     else
         # D1: every subframe carries its own SOW (§5.2.4.3).
         state = store_dnav_SOW(state, content)
-        is_dnav_SOW_from_this_subframe(state) || return state
+        is_dnav_SOW_from_this_subframe(state) || return forget_last_subframe(state)
         # `last_subframe_id` is updated *after* the parsers run so they see the preceding
         # FraID: `decode_d1_subframe3` needs it to prove subframe 2 came immediately
         # before (the two halves of `t_oe` then form one ephemeris).
