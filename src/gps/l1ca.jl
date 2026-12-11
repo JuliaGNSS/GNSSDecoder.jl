@@ -393,13 +393,73 @@ Base.:(==)(a::VotedGPSLNAVData, b::VotedGPSLNAVData) = fields_equal(a, b)
 """
 $(TYPEDEF)
 
+HOW bookkeeping of the GPS L1 C/A TOW screen, beside the TOW reference (TOW and
+anchor) that `raw_data` holds (see `read_how_word`). The default is a cold start,
+which both resets return to.
+
+# Fields
+
+$(TYPEDFIELDS)
+"""
+Base.@kwdef struct GPSL1CATOWScreen
+    """
+    Whether the subframe just decoded wrote the TOW reference in `raw_data`
+    """
+    tow_is_new::Bool = false
+    """
+    TOW (s) of the last well-formed HOW that the TOW reference (if any) did not
+    vouch for, held until the next HOW confirms it; -1 if none
+    """
+    candidate_TOW::Int64 = -1
+    """
+    Time-reference counter reading when `candidate_TOW` was decoded, or -1 if the
+    counter was not running (such a candidate lasts until the next sync only)
+    """
+    candidate_TOW_anchor::Int64 = -1
+    """
+    Whether a candidate replaced the TOW reference since the last promotion, so
+    that `data.TOW` no longer predicts it (see `predicted_TOW`)
+    """
+    tow_reference_is_replaced::Bool = false
+    """
+    Whether the TOW reference was vouched for by an earlier HOW: it followed the
+    previous reference or confirmed a candidate. Only the first HOW after a
+    reset, trusted on its own, is not
+    """
+    tow_is_vouched::Bool = false
+    """
+    Whether the TOW reference `data` was last promoted from has been vouched for
+    since, so that its timeline outweighs a confirmed candidate (see
+    `predicted_TOW`)
+    """
+    data_tow_is_vouched::Bool = true
+end
+
+@inline GPSL1CATOWScreen(
+    screen::GPSL1CATOWScreen;
+    tow_reference_is_replaced = screen.tow_reference_is_replaced,
+    data_tow_is_vouched = screen.data_tow_is_vouched,
+) = GPSL1CATOWScreen(
+    screen.tow_is_new,
+    screen.candidate_TOW,
+    screen.candidate_TOW_anchor,
+    tow_reference_is_replaced,
+    screen.tow_is_vouched,
+    data_tow_is_vouched,
+)
+
+"""
+$(TYPEDEF)
+
 Per-decoder cache for the GPS L1 C/A signal.
 
-Holds the soft-bit `CircularDeque{Float32}` (capacity 300 + 8 = 308) and the
-voting cache used by `confirm_data`. The struct is immutable; per the framework
-convention (see [`GNSSDecoderState`](@ref)) its buffers are mutated in place: the
-soft-bit buffer, and the `old_data` tally by `confirm_data`. The packed-bit buffer
-for sync is a local value, not stored here (see `pack_buffer`).
+Holds the soft-bit `CircularDeque{Float32}` (capacity = 300 + 8 = 308),
+the data-voting cache used by `confirm_data` and the HOW bookkeeping of the TOW
+screen (`GPSL1CATOWScreen`). The struct itself is immutable. The soft-bit
+buffer and the `old_data` voting tally are overwritten in place; the TOW
+bookkeeping is threaded through a rebuilt cache. The packed-bit buffer used for
+sync is *not* stored here — it is computed as a local value at sync time and
+threaded through the decode path (see `pack_buffer`).
 
 # Fields
 
@@ -416,6 +476,10 @@ struct GPSL1CACache <: AbstractGNSSCache
     """
     old_data::Vector{VotedGPSLNAVData}
     """
+    HOW bookkeeping of the TOW screen (see `read_how_word`)
+    """
+    tow_screen::GPSL1CATOWScreen
+    """
     Preallocated containers `raw_data` and `data` are decoded into
     """
     storage::DataStorage{GPSLNAVData}
@@ -430,12 +494,16 @@ function GPSL1CACache(old_data::Vector{VotedGPSLNAVData} = VotedGPSLNAVData[])
     GPSL1CACache(
         CircularDeque{Float32}(308),
         sizehint!(copy(old_data), GPSL1CA_MAX_VOTE_CANDIDATES),
+        GPSL1CATOWScreen(),
         DataStorage{GPSLNAVData}(),
     )
 end
 
-# Container fields at ICD size: 32 SV configs, 8 + 24 SV health words, an almanac
-# slot per SV ID (1-32).
+GPSL1CACache(cache::GPSL1CACache; tow_screen = cache.tow_screen) =
+    GPSL1CACache(cache.soft_buffer, cache.old_data, tow_screen, cache.storage)
+
+# Every container field at its ICD size: 32 SV configurations, 8 + 24 SV
+# health words and one almanac slot per SV ID (1-32).
 preallocated_data(::Type{GPSLNAVData}) = GPSLNAVData(;
     sv_config = zeros(Int64, 32),
     sv_health_sf4_25 = zeros(Int64, 8),
@@ -444,7 +512,9 @@ preallocated_data(::Type{GPSLNAVData}) = GPSLNAVData(;
 )
 
 function Base.:(==)(a::GPSL1CACache, b::GPSL1CACache)
-    deques_equal(a.soft_buffer, b.soft_buffer) && a.old_data == b.old_data
+    deques_equal(a.soft_buffer, b.soft_buffer) &&
+        a.old_data == b.old_data &&
+        a.tow_screen == b.tow_screen
 end
 
 packed_buffer_type(::GNSSDecoderState{<:GPSLNAVData}) = UInt320
@@ -588,6 +658,13 @@ ephemeris and clock data in `raw_data`, so a satellite is usable again after
 reacquisition without re-decoding all subframes; `is_sat_healthy` is `false` until the
 data is validated again.
 
+The reset also drops the TOW reference the HOW screen checks against, as the
+time-reference counter that relates it to later subframes stops. For a fast
+reacquisition the first well-formed HOW after the reset is trusted on its own,
+so `data` returns with the first complete subframe. A wrong one that slips
+through there is not kept: the next two honest HOWs replace it (see
+`read_how_word`), and the promotion after that restores the honest TOW.
+
 !!! note
 
     `WN` is deliberately not reset (it is only broadcast in subframe 1), so it may be
@@ -628,14 +705,17 @@ function reset_decoder_state!(state::GNSSDecoderState{<:GPSLNAVData})
             num_bits_since_time_reference_at_last_TOW = nothing,
         ),
         data = GPSLNAVData(),
+        cache = GPSL1CACache(state.cache; tow_screen = GPSL1CATOWScreen()),
         num_bits_since_time_reference = nothing,
     )
 end
 
-# For another satellite (`reset_decoder_state!(state, prn)`): its voting tally.
+# For another satellite (`reset_decoder_state!(state, prn)`): its voting tally, and the
+# HOW bookkeeping of the TOW screen, back to a cold start. Unlike after a same-satellite
+# reset, nothing decoded is kept to make the first HOW worth trusting on its own.
 function clear_satellite_cache(cache::GPSL1CACache)
     empty!(cache.old_data)
-    return cache
+    return GPSL1CACache(cache; tow_screen = GPSL1CATOWScreen())
 end
 
 function check_gpsl1_parity(word::Unsigned, prev_29 = false, prev_30 = false)
@@ -741,35 +821,32 @@ const LNAV_MAX_TOW_COUNT = SECONDS_PER_WEEK ÷ 6 - 1
 # An LNAV subframe is 300 symbols (6 s at 50 bps).
 const LNAV_SYMBOLS_PER_SUBFRAME = 300
 
-# Fallback bound for the TOW continuity screen while the time-reference counter is not
-# running (before the first data promotion, after a reset): largest forward step in seconds
-# accepted between two decoded HOWs. Generous against real gaps (blockage, parity failures)
-# yet small (~0.1% of the week) enough to reject nearly every false-lock TOW. A genuine gap
-# beyond it costs one discarded TOW; the next is accepted fresh.
-const LNAV_MAX_TOW_GAP = 600
-
 """
     is_plausible_TOW(TOW_count, prev_TOW, prev_TOW_anchor, num_bits_since_time_reference)
 
-Screen a TOW count freshly decoded from a HOW against what a genuine frame lock can produce,
-before it is stored (in seconds) in `raw_data.TOW`. `prev_TOW` is the TOW (seconds) from an
-earlier HOW (`nothing` if none), `prev_TOW_anchor` the time-reference counter value recorded
-then, and the last argument the current counter value
+Screen a truncated time-of-week count freshly decoded from a HOW against a TOW
+reference: `prev_TOW` is a TOW decoded from an earlier subframe's HOW in
+seconds (`nothing` if none is held), `prev_TOW_anchor` the time-reference counter reading
+recorded when it was decoded, and the last argument the counter's current value
 (`state.num_bits_since_time_reference`).
 
-Frame sync is only a 16-bit preamble match, so a false lock on noise can reach this
-point with an arbitrary 17-bit count behind valid parity (issue #82). Returns `true` if
-the count passes the screens, strongest first:
+Frame sync is only a 16-bit preamble match and HOW parity only 6 bits, so both
+a false lock on noise (issue #82) and bit errors on a weak signal occasionally
+reach this point with an arbitrary 17-bit count behind valid parity. The count
+is accepted only if
 
-  - The count must lie inside the week (at most `LNAV_MAX_TOW_COUNT`).
-  - If the time-reference counter ran across both HOW decodes, the elapsed symbols predict
-    the TOW exactly: `elapsed` must be a positive multiple of `LNAV_SYMBOLS_PER_SUBFRAME`
-    (genuine locks sit on the same 300-symbol grid) and the TOW must have advanced by 6 s
-    per subframe (modulo `SECONDS_PER_WEEK`). This holds across arbitrarily long gaps as
-    long as symbols keep flowing, with no tuning constant. After a symbol slip, one genuine
-    TOW is discarded and the next accepted fresh.
-  - Without the counter, accept a forward step of at most `LNAV_MAX_TOW_GAP` seconds.
-    With no `prev_TOW`, any in-week count is accepted.
+  - it lies inside the week (at most `LNAV_MAX_TOW_COUNT`), and
+  - the elapsed symbols predict it exactly: `elapsed` must be a positive
+    multiple of `LNAV_SYMBOLS_PER_SUBFRAME` — genuine locks always sit on the
+    same 300-symbol frame grid — and the TOW must have advanced by 6 s per
+    subframe (modulo `SECONDS_PER_WEEK`, so the week crossover passes). This
+    holds across arbitrarily long decode gaps (a blockage, a satellite
+    concealed for hours from a vector-tracking receiver) as long as tracking
+    keeps symbols flowing, and needs no tuning constant.
+
+Without a reference, or without an elapsed-symbol count, nothing can vouch for
+the count and it is rejected: `read_how_word` then holds it as a candidate for
+the next HOW to confirm.
 """
 is_plausible_TOW(TOW_count, prev_TOW, prev_TOW_anchor, num_bits_since_time_reference) =
     is_plausible_TOW(
@@ -784,64 +861,186 @@ is_plausible_TOW(TOW_count, prev_TOW, prev_TOW_anchor, num_bits_since_time_refer
 # into `elapsed` leaves four.
 function is_plausible_TOW(TOW_count, prev_TOW, elapsed)
     TOW_count <= LNAV_MAX_TOW_COUNT || return false
-    isnothing(prev_TOW) && return true
-    if !isnothing(elapsed)
-        (elapsed > 0 && elapsed % LNAV_SYMBOLS_PER_SUBFRAME == 0) || return false
-        return Int64(TOW_count) * 6 ==
-               mod(prev_TOW + 6 * (elapsed ÷ LNAV_SYMBOLS_PER_SUBFRAME), SECONDS_PER_WEEK)
-    end
-    ΔTOW = mod(Int64(TOW_count) * 6 - prev_TOW, SECONDS_PER_WEEK)
-    return 0 < ΔTOW <= LNAV_MAX_TOW_GAP
+    (isnothing(prev_TOW) || isnothing(elapsed)) && return false
+    return follows_TOW(TOW_count, prev_TOW, elapsed)
 end
+
+# Whether `TOW_count` is the count `elapsed` symbols after a HOW that carried
+# `prev_TOW` seconds.
+function follows_TOW(TOW_count, prev_TOW::Int64, elapsed::Int)
+    (elapsed > 0 && elapsed % LNAV_SYMBOLS_PER_SUBFRAME == 0) || return false
+    return Int64(TOW_count) * 6 ==
+           mod(prev_TOW + 6 * (elapsed ÷ LNAV_SYMBOLS_PER_SUBFRAME), SECONDS_PER_WEEK)
+end
+
+# Symbols between the HOW that set a reference (or a candidate) and the HOW
+# just synced. Before the counter runs — up to the first promotion, and after a
+# reset — they are unknown. One case is known all the same: a HOW read at the
+# sync right after the one that set the reference is one subframe on, because
+# a sync only fires once a whole subframe is buffered behind the last one. If
+# that subframe's preamble was missed and the next sync is later, the honest
+# count is one higher than predicted and is rejected, which is the safe side.
+function elapsed_since(anchor, num_bits, is_from_previous_sync::Bool)
+    elapsed = elapsed_symbols(anchor, num_bits)
+    isnothing(elapsed) || return elapsed
+    return is_from_previous_sync ? LNAV_SYMBOLS_PER_SUBFRAME : nothing
+end
+
+# Structural checks on a HOW, independent of any history (IS-GPS-200N
+# 20.3.3.2): the two noninformation-bearing bits 23-24 are solved for so that
+# the transmitted parity bits 29-30 are zero, the count lies inside the week,
+# the subframe ID is 1-5, and the ID follows the count — the count stamps the
+# start of the *next* subframe, and subframe 1 starts every 30 s from the start
+# of the week, so a count `c` sits in subframe `mod(c - 1, 5) + 1`. `how` is the
+# word as transmitted, `TOW_count` and `subframe_id` read from its data bits.
+is_well_formed_HOW(how, TOW_count, subframe_id) =
+    get_bits(how, 30, 29, 2) == 0 &&
+    TOW_count <= LNAV_MAX_TOW_COUNT &&
+    subframe_id == mod(TOW_count - 1, 5) + 1
+
+"""
+    read_how_word(state, buffer)
+
+Decode the HOW of the subframe in `buffer` and decide whether its TOW count is
+fresh, i.e. may stamp this subframe for promotion (`is_TOW_from_this_subframe`).
+
+`raw_data.TOW` and its anchor hold the *TOW reference*: the last accepted TOW
+and the time-reference counter reading it was decoded at. A well-formed HOW is
+fresh if
+
+ 1. it follows the reference (`is_plausible_TOW`), which then advances to it;
+    or
+ 2. it follows the *candidate*: the last well-formed HOW that the reference
+    did not vouch for. The candidate then replaces the reference.
+
+Any other well-formed HOW becomes the new candidate. A single HOW can thus
+never replace a reference, yet two consecutive ones that agree with
+each other recover from a genuine discontinuity — a symbol slip that moves the
+counter off the 300-symbol grid, a re-sync, a week crossover across a long gap —
+without an external reset.
+
+At a cold start there is no reference, so the first well-formed HOW is a
+candidate, and the first HOW that follows it becomes the reference. `raw_data.TOW`
+therefore stays empty until two HOWs agree. This costs no time to first fix, as
+promotion needs subframes 1-3 anyway, so two HOWs at least.
+
+After a reset, which keeps the subframes decoded so far and the votes on them,
+waiting for a second HOW would delay the reacquisition by a subframe. So with no
+reference but votes held, which only a reset leaves, the first well-formed HOW
+is fresh on its own. Should it be wrong, the honest HOWs after it fail against
+it, and two of them replace it as above. As nothing vouched for the `data`
+promoted from it, the replacement then wins over it (see `predicted_TOW`).
+
+Neither a HOW failing parity or the structural checks, nor a rejected one,
+touches the reference: clearing it would leave the next subframe unscreened.
+Such a HOW also leaves a candidate anchored to the running counter in place, so
+the confirmation spans the gap; a candidate without an anchor is only good for
+the sync right after it. A HOW failing parity or the structural checks has no
+trustworthy subframe ID either, so the subframe's words are not decoded.
+"""
+function read_how_word(state, buffer)
+    tlm = get_word(buffer, state, 1)
+    how = get_word(buffer, state, 2)
+    prev_29 = get_bit(tlm, 30, 29)
+    prev_30 = get_bit(tlm, 30, 30)
+    how_data = prev_30 ? ~how : how
+    TOW_count = Int64(get_bits(how_data, 30, 1, 17))
+    subframe_id = Int(get_bits(how_data, 30, 20, 3))
+    is_valid_how =
+        check_gpsl1_parity(how, prev_29, prev_30) &&
+        is_well_formed_HOW(how, TOW_count, subframe_id)
+
+    cache = state.cache
+    screen = cache.tow_screen
+    num_bits = state.num_bits_since_time_reference
+    follows_reference =
+        is_valid_how && is_plausible_TOW(
+            TOW_count,
+            state.raw_data.TOW,
+            elapsed_since(
+                state.raw_data.num_bits_since_time_reference_at_last_TOW,
+                num_bits,
+                screen.tow_is_new,
+            ),
+        )
+    # A candidate without an anchor is dropped at every sync it does not
+    # survive as the new candidate, so one that is still held is from the
+    # previous sync.
+    candidate_elapsed =
+        screen.candidate_TOW_anchor < 0 || isnothing(num_bits) ? LNAV_SYMBOLS_PER_SUBFRAME :
+        num_bits - screen.candidate_TOW_anchor
+    follows_candidate =
+        is_valid_how &&
+        !follows_reference &&
+        screen.candidate_TOW >= 0 &&
+        follows_TOW(TOW_count, screen.candidate_TOW, candidate_elapsed)
+    # No reference but votes held: only a reset leaves that, as a cold start holds
+    # no votes before its first promotion, and the reference outlives it.
+    is_after_reset = isnothing(state.raw_data.TOW) && !isempty(cache.old_data)
+    is_first_after_reset = is_valid_how && is_after_reset
+    tow_is_new = follows_reference || follows_candidate || is_first_after_reset
+
+    candidate_TOW, candidate_TOW_anchor = if tow_is_new
+        -1, -1
+    elseif is_valid_how
+        TOW_count * 6, isnothing(num_bits) ? -1 : num_bits
+    elseif screen.candidate_TOW_anchor >= 0 && !isnothing(num_bits)
+        screen.candidate_TOW, screen.candidate_TOW_anchor
+    else
+        -1, -1
+    end
+    tow_screen = GPSL1CATOWScreen(;
+        tow_is_new,
+        candidate_TOW,
+        candidate_TOW_anchor,
+        tow_reference_is_replaced = screen.tow_reference_is_replaced ||
+                                    follows_candidate && !isnothing(state.raw_data.TOW),
+        tow_is_vouched = follows_reference ||
+                         follows_candidate ||
+                         !is_first_after_reset && screen.tow_is_vouched,
+        # A HOW that follows the reference `data` was promoted from vouches
+        # for that timeline, unless the reference has been replaced since.
+        data_tow_is_vouched = screen.data_tow_is_vouched ||
+                              follows_reference && !screen.tow_reference_is_replaced,
+    )
+    cache = GPSL1CACache(cache; tow_screen)
+
+    raw_data = if tow_is_new
+        alert_flag = get_bit(how_data, 30, 18)
+        anti_spoof_flag = get_bit(how_data, 30, 19)
+        # split: a Union keyword value takes the allocating kw path on Julia 1.10
+        @split_nothing num_bits GPSLNAVData(
+            state.raw_data;
+            last_subframe_id = subframe_id,
+            TOW = TOW_count * 6,
+            num_bits_since_time_reference_at_last_TOW = num_bits,
+            alert_flag,
+            anti_spoof_flag,
+        )
+    else
+        GPSLNAVData(state.raw_data; last_subframe_id = is_valid_how ? subframe_id : 0)
+    end
+    GNSSDecoderState(state; raw_data, cache)
+end
+
+"""
+True when `raw_data.TOW` was decoded from the subframe that just synced (see
+`read_how_word`).
+
+Freshness distinguishes a TOW read *now* from the reference carried over from
+an earlier subframe. Promotion re-anchors the time-reference counter to this subframe,
+which would shift the reported transmit time by a multiple of 6 s for a
+carried-over TOW, so `validate_data` promotes only on a fresh one.
+"""
+is_TOW_from_this_subframe(state::GNSSDecoderState{<:GPSLNAVData}) =
+    state.cache.tow_screen.tow_is_new
 
 function read_tlm_and_how_words(state, buffer)
     state = can_decode_word(state, buffer, 1) do tlm_word, state
         integrity_status_flag = get_bit(tlm_word, 30, 23)
         GPSLNAVData(state.raw_data; integrity_status_flag)
     end
-    # `raw_data.TOW` must only hold a TOW from *this* subframe's HOW: `confirm_data`
-    # re-anchors `num_bits_since_time_reference` to it on promotion, so a stale TOW would
-    # shift the transmit time by a multiple of 6 s. Clear it (and its anchor) up front;
-    # a HOW passing parity and the plausibility screen writes them back.
-    # Capture the concrete state, not three optional scalars: those give a different
-    # closure type per Int/Nothing combination, and a missing HOW after the counter starts
-    # would compile a new `can_decode_word` specialization during live tracking (292 ms
-    # on an Orin, GNSSReceiver.jl#107).
-    previous_state = state
-    state = GNSSDecoderState(
-        state;
-        raw_data = GPSLNAVData(
-            state.raw_data;
-            TOW = nothing,
-            num_bits_since_time_reference_at_last_TOW = nothing,
-        ),
-    )
-    state = can_decode_word(state, buffer, 2) do how_word, state
-        TOW_count = get_bits(how_word, 30, 1, 17)
-        alert_flag = get_bit(how_word, 30, 18)
-        anti_spoof_flag = get_bit(how_word, 30, 19)
-        last_subframe_id = get_bits(how_word, 30, 20, 3)
-        is_plausible = is_plausible_TOW(
-            TOW_count,
-            previous_state.raw_data.TOW,
-            elapsed_symbols(
-                previous_state.raw_data.num_bits_since_time_reference_at_last_TOW,
-                previous_state.num_bits_since_time_reference,
-            ),
-        )
-        TOW = is_plausible ? Int64(TOW_count) * 6 : nothing
-        TOW_anchor =
-            is_plausible ? previous_state.num_bits_since_time_reference : nothing
-        @split_nothing (TOW, TOW_anchor) GPSLNAVData(
-            state.raw_data;
-            last_subframe_id,
-            TOW,
-            num_bits_since_time_reference_at_last_TOW = TOW_anchor,
-            alert_flag,
-            anti_spoof_flag,
-        )
-    end
-    state
+    read_how_word(state, buffer)
 end
 
 function decode_sync_unit(state::GNSSDecoderState{<:GPSLNAVData}, buffer)
@@ -1397,9 +1596,28 @@ function decode_almanac_page(state::GNSSDecoderState{<:GPSLNAVData}, buffer, sv_
     return state
 end
 
-function compare_data(data::GPSLNAVData, new_data::GPSLNAVData)
+# `expected_TOW` is the TOW the validated `data` predicts for `new_data`
+# (`predicted_TOW`), or `nothing` if it predicts none. Without it any TOW that
+# moves forward counts as the same broadcast, so a wrong one would take over the
+# votes of the entry it is compared with; the forward test stays on top for the
+# week number, which a wrapped TOW must have advanced.
+#
+# When a confirmed candidate replaced the reference behind data that nothing
+# vouched for (`is_TOW_ordered = false`, see `predicted_TOW`), the TOWs the
+# entries carry may come from the abandoned timeline: a wrong TOW promoted
+# right after a reset. An honest TOW can lie behind those, so only the week
+# number is still required not to go back; otherwise the honest data could
+# only win by out-voting the wrong entry, one subframe at a time.
+function compare_data(
+    data::GPSLNAVData,
+    new_data::GPSLNAVData,
+    expected_TOW = nothing,
+    is_TOW_ordered = true,
+)
     data.IODC == new_data.IODC && # IODE_subframe2 and IODE_subframe3 is already checked for in validate_data
+        (isnothing(expected_TOW) || new_data.TOW == expected_TOW) &&
         (
+            !is_TOW_ordered && data.WN <= new_data.WN ||
             data.TOW == new_data.TOW ||
             (data.TOW > new_data.TOW && data.WN < new_data.WN) ||
             (data.TOW < new_data.TOW && data.WN >= new_data.WN)
@@ -1429,14 +1647,51 @@ function compare_data(data::GPSLNAVData, new_data::GPSLNAVData)
         data.IDOT == new_data.IDOT
 end
 
-# Promote `raw_data` to validated `data`, re-anchoring the time-reference counter to the
-# current subframe (`preamble_length` symbols past its boundary). The TOW anchor is
-# rebased into the same frame: promotion only happens with a TOW decoded in this
-# subframe (`read_tlm_and_how_words` clears stale ones).
+# The TOW the validated `data` predicts for the subframe that just synced
+# (`nothing` if it predicts none), and whether the vote entries' TOWs still
+# order the broadcast (see `compare_data`). The counter is re-anchored to
+# `preamble_length` at every promotion, so once `data` is validated it counts
+# the symbols since the subframe `data.TOW` stamps, and the TOW can only have
+# advanced by 6 s per 300 of them. Off that grid no subframe can start, so no
+# TOW matches the -1 returned there.
+#
+# Once the TOW reference has been replaced by a confirmed candidate
+# (`read_how_word`), the counter may have left the grid: after a symbol slip,
+# say, which the next promotion re-anchors. The prediction then rounds the
+# elapsed symbols to whole subframes, which the honest TOW still meets after a
+# slip of a few symbols, while a wrong pair of HOWs that happen to agree does
+# not, and cannot take over the votes of the established data.
+#
+# There is no prediction before the first promotion and after a reset (no
+# counter), nor while the `data` promoted from the first HOW after a reset is
+# not vouched for yet: should a replacement come then, it was that single HOW
+# which was wrong, and the replacement wins regardless of the TOW order.
+function predicted_TOW(state)
+    TOW = state.data.TOW
+    num_bits = state.num_bits_since_time_reference
+    (isnothing(TOW) || isnothing(num_bits)) && return nothing, true
+    state.cache.tow_screen.data_tow_is_vouched || return nothing, false
+    elapsed = num_bits - state.constants.preamble_length
+    subframes = if state.cache.tow_screen.tow_reference_is_replaced
+        fld(elapsed + LNAV_SYMBOLS_PER_SUBFRAME ÷ 2, LNAV_SYMBOLS_PER_SUBFRAME)
+    else
+        (elapsed >= 0 && elapsed % LNAV_SYMBOLS_PER_SUBFRAME == 0) || return -1, true
+        elapsed ÷ LNAV_SYMBOLS_PER_SUBFRAME
+    end
+    return mod(TOW + 6 * subframes, SECONDS_PER_WEEK), true
+end
+
+# Promote `raw_data` to validated `data`, re-anchoring the time-reference counter to
+# the current subframe (`preamble_length` symbols past its boundary). The TOW
+# anchor must be rebased into the same counting frame: promotion only happens
+# with a TOW decoded in this very subframe (`validate_data` enforces that via
+# `is_TOW_from_this_subframe`), so the anchor being rebased equals the counter
+# being replaced. `data.TOW` then predicts the reference again.
 #
 # `data` gets its own copy of every container (`publish_data`), so later subframes
 # written into `raw_data`'s containers do not leak into `data` before being voted on.
 function promote_data(state)
+    screen = state.cache.tow_screen
     promoted = GPSLNAVData(
         state.raw_data;
         num_bits_since_time_reference_at_last_TOW = state.constants.preamble_length,
@@ -1445,6 +1700,14 @@ function promote_data(state)
         state;
         raw_data = promoted,
         data = publish_data(state.cache.storage, promoted),
+        cache = GPSL1CACache(
+            state.cache;
+            tow_screen = GPSL1CATOWScreen(
+                screen;
+                tow_reference_is_replaced = false,
+                data_tow_is_vouched = screen.tow_is_vouched,
+            ),
+        ),
         num_bits_since_time_reference = state.constants.preamble_length,
     )
 end
@@ -1452,14 +1715,33 @@ end
 # The voting tally `state.cache.old_data` is overwritten in place throughout.
 function confirm_data(state, max_vote = 20)
     old_data = state.cache.old_data
+    expected_TOW, is_TOW_ordered = predicted_TOW(state)
 
     # Any entry with the same IODC?
     has_same_iodc = any(e.data.IODC == state.raw_data.IODC for e in old_data)
 
-    # Entry with same IODC and same data
-    matching_idx = findfirst(old_data) do entry
-        entry.data.IODC == state.raw_data.IODC && compare_data(entry.data, state.raw_data)
+    # Find matching entry (same IODC and same data). An explicit loop rather
+    # than a `findfirst` closure, which would capture the optional
+    # `expected_TOW`.
+    matching_idx = nothing
+    for (i, entry) in enumerate(old_data)
+        if entry.data.IODC == state.raw_data.IODC &&
+           compare_data(entry.data, state.raw_data, expected_TOW, is_TOW_ordered)
+            matching_idx = i
+            break
+        end
     end
+
+    # The non-promoting branches clear `raw_data` for the next vote round, but
+    # must carry the TOW reference across the clear: wiping it would leave the
+    # next HOW without a reference to be screened against (see `read_how_word`).
+    TOW = state.raw_data.TOW
+    anchor = state.raw_data.num_bits_since_time_reference_at_last_TOW
+    # split: a Union keyword value takes the allocating kw path on Julia 1.10
+    cleared = @split_nothing (TOW, anchor) GPSLNAVData(;
+        TOW,
+        num_bits_since_time_reference_at_last_TOW = anchor,
+    )
 
     if isnothing(matching_idx)
         if !has_same_iodc && state.data == GPSLNAVData()
@@ -1467,14 +1749,15 @@ function confirm_data(state, max_vote = 20)
             replace_vote_candidates!(old_data, VotedGPSLNAVData(0, state.raw_data))
             return promote_data(state)
         end
-        # Same IODC with differing data, or a new IODC while data is in use: add as a
-        # new entry, don't publish yet
+        # Same IODC with differing data, a new IODC while data is already in
+        # use, or a TOW `data` does not predict - add as new entry, don't use
+        # data yet
         push_vote_candidate!(
             old_data,
             VotedGPSLNAVData(0, state.raw_data),
             GPSL1CA_MAX_VOTE_CANDIDATES,
         )
-        return GNSSDecoderState(state; raw_data = GPSLNAVData())
+        return GNSSDecoderState(state; raw_data = cleared)
     end
 
     # Upvote the match
@@ -1492,7 +1775,7 @@ function confirm_data(state, max_vote = 20)
     if best_score > curr_score
         # Another entry leads: reject
         old_data[matching_idx] = VotedGPSLNAVData(new_vote, state.raw_data)
-        return GNSSDecoderState(state; raw_data = GPSLNAVData())
+        return GNSSDecoderState(state; raw_data = cleared)
     end
 
     # Best (or tied) score: publish
@@ -1507,6 +1790,9 @@ function confirm_data(state, max_vote = 20)
 end
 
 function validate_data(state::GNSSDecoderState{<:GPSLNAVData})
+    # Promotion re-anchors the time-reference counter to this subframe, so it may only
+    # run for a TOW decoded from the subframe that just synced.
+    is_TOW_from_this_subframe(state) || return state
     IODC = state.raw_data.IODC
     if has_positioning_messages(state.raw_data) &&
        IODC !== nothing &&
