@@ -417,8 +417,9 @@ Base.@kwdef struct GPSL1CATOWScreen
     """
     candidate_TOW_anchor::Int64 = -1
     """
-    Whether a candidate replaced the TOW reference since the last promotion, so
-    that `data.TOW` no longer predicts it (see `predicted_TOW`)
+    Whether a candidate replaced the TOW reference since the last promotion; the
+    next HOW that follows the new reference then outweighs `data` (see
+    `data_tow_is_vouched`)
     """
     tow_reference_is_replaced::Bool = false
     """
@@ -660,10 +661,12 @@ data is validated again.
 
 The reset also drops the TOW reference the HOW screen checks against, as the
 time-reference counter that relates it to later subframes stops. For a fast
-reacquisition the first well-formed HOW after the reset is trusted on its own,
-so `data` returns with the first complete subframe. A wrong one that slips
-through there is not kept: the next two honest HOWs replace it (see
-`read_how_word`), and the promotion after that restores the honest TOW.
+reacquisition the first well-formed HOW after the reset is trusted on its own
+if its TOW falls within the curve-fit interval of the kept ephemeris, so `data`
+returns with the first complete subframe; otherwise a second HOW must confirm
+it, as at a cold start. A wrong one that slips through is not kept: the next
+two honest HOWs replace it (see `read_how_word`), and the promotion after that
+restores the honest TOW.
 
 !!! note
 
@@ -886,6 +889,24 @@ function elapsed_since(anchor, num_bits, is_from_previous_sync::Bool)
     return is_from_previous_sync ? LNAV_SYMBOLS_PER_SUBFRAME : nothing
 end
 
+# Longest curve-fit interval (s) of an LNAV ephemeris in normal operations: 4 h when the
+# fit interval flag is clear, 6 h when it is set (IS-GPS-200N 20.3.3.4.3.1). The flag
+# also covers the longer fits of extended operations, which this leaves out.
+lnav_fit_interval(fit_interval::Bool) = fit_interval ? 6 * 3600 : 4 * 3600
+
+# Whether `TOW` (s) can be a time at which the kept ephemeris in `data` is broadcast. An
+# ephemeris is broadcast within its curve-fit interval, and `t_oe` lies inside that
+# interval too, so the two are at most one interval apart, before or after: an
+# ephemeris goes out ahead of its `t_oe` (in the PRN 25 test stream by up to 2 h). `false`
+# without an ephemeris.
+function is_within_ephemeris_fit(data::GPSLNAVData, TOW)
+    t_oe = data.t_oe
+    fit_interval = data.fit_interval
+    (isnothing(t_oe) || isnothing(fit_interval)) && return false
+    Δ = mod(TOW - t_oe + SECONDS_PER_WEEK ÷ 2, SECONDS_PER_WEEK) - SECONDS_PER_WEEK ÷ 2
+    return abs(Δ) <= lnav_fit_interval(fit_interval)
+end
+
 # Structural checks on a HOW, independent of any history (IS-GPS-200N
 # 20.3.3.2): the two noninformation-bearing bits 23-24 are solved for so that
 # the transmitted parity bits 29-30 are zero, the count lies inside the week,
@@ -917,7 +938,11 @@ Any other well-formed HOW becomes the new candidate. A single HOW can thus
 never replace a reference, yet two consecutive ones that agree with
 each other recover from a genuine discontinuity — a symbol slip that moves the
 counter off the 300-symbol grid, a re-sync, a week crossover across a long gap —
-without an external reset.
+without an external reset. The validated `data` follows the replaced reference
+once a third HOW does: two agreeing wrong HOWs cannot take over the votes (see
+`predicted_TOW`), but a timeline confirmed three times in a row outweighs the one
+`data` predicts, as after symbols missing for whole subframes, which leaves the
+counter on the grid.
 
 At a cold start there is no reference, so the first well-formed HOW is a
 candidate, and the first HOW that follows it becomes the reference. `raw_data.TOW`
@@ -927,7 +952,12 @@ promotion needs subframes 1-3 anyway, so two HOWs at least.
 After a reset, which keeps the subframes decoded so far and the votes on them,
 waiting for a second HOW would delay the reacquisition by a subframe. So with no
 reference but votes held, which only a reset leaves, the first well-formed HOW
-is fresh on its own. Should it be wrong, the honest HOWs after it fail against
+is fresh on its own, provided its TOW falls within the curve-fit interval of the
+kept ephemeris (`is_within_ephemeris_fit`). That bounds a wrong one to ±4 h
+(±6 h for a longer fit), which about 1 random TOW in 20 meets. A HOW outside,
+or without a kept ephemeris (or with one from before a long outage), is not
+trusted on its own: it waits for a second HOW to confirm it, as at a cold
+start. Should a trusted one be wrong, the honest HOWs after it fail against
 it, and two of them replace it as above. As nothing vouched for the `data`
 promoted from it, the replacement then wins over it (see `predicted_TOW`).
 
@@ -977,7 +1007,10 @@ function read_how_word(state, buffer)
     # No reference but votes held: only a reset leaves that, as a cold start holds
     # no votes before its first promotion, and the reference outlives it.
     is_after_reset = isnothing(state.raw_data.TOW) && !isempty(cache.old_data)
-    is_first_after_reset = is_valid_how && is_after_reset
+    is_first_after_reset =
+        is_valid_how &&
+        is_after_reset &&
+        is_within_ephemeris_fit(state.raw_data, TOW_count * 6)
     tow_is_new = follows_reference || follows_candidate || is_first_after_reset
 
     candidate_TOW, candidate_TOW_anchor = if tow_is_new
@@ -999,9 +1032,15 @@ function read_how_word(state, buffer)
                          follows_candidate ||
                          !is_first_after_reset && screen.tow_is_vouched,
         # A HOW that follows the reference `data` was promoted from vouches
-        # for that timeline, unless the reference has been replaced since.
-        data_tow_is_vouched = screen.data_tow_is_vouched ||
-                              follows_reference && !screen.tow_reference_is_replaced,
+        # for that timeline. One that follows a reference replaced since is the
+        # third HOW in a row on the new timeline, which outweighs `data`'s: the
+        # symbols were not delivered for whole subframes, say, which leaves the
+        # counter on the grid but `data` predicting the old timeline.
+        data_tow_is_vouched = if follows_reference && screen.tow_reference_is_replaced
+            false
+        else
+            screen.data_tow_is_vouched || follows_reference
+        end,
     )
     cache = GPSL1CACache(cache; tow_screen)
 
