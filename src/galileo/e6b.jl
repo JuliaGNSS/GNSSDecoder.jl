@@ -1778,10 +1778,7 @@ then one 13-bit correction per corrected satellite. Returns `nothing` on a
 truncated message.
 
 The 2-bit multiplier field maps `0…3` to multipliers `1…4` (ICD Table 29); the raw
-field is *not* the multiplier. Table 29 is the only authority for this mapping: the
-ICD's worked example (Annex D, transcribed in `test/has_test_vectors.jl`) prints the
-*raw* multiplier fields and *un-multiplied* corrections, so it pins field positions
-and the 0.0025 m LSB but cannot confirm the multiplier table.
+field is *not* the multiplier.
 """
 function parse_has_clock_full_set_block!(
     block::GalileoHASCorrectionBlock{GalileoHASClockCorrection},

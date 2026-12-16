@@ -105,7 +105,8 @@ end
 Generator polynomial of the narrow-sense Reed-Solomon code with `num_parity`
 parity symbols, `g(x) = ∏_{i=1}^{num_parity} (x - α^i)`, returned
 lowest-degree-coefficient first (`result[j+1] == g_j`). For the Galileo HAS
-code (`num_parity = 223`) this reproduces HAS SIS ICD Table 42.
+code (`num_parity = 223`) this is the polynomial as defined in HAS SIS ICD Eq. 8,
+whose coefficients its Table 42 lists.
 """
 function rs_generator_polynomial(field::GaloisField256, num_parity::Int)
     num_parity >= 1 || throw(ArgumentError("num_parity must be positive"))
@@ -136,7 +137,8 @@ in descending coefficient order.
 
 Column `i` is the codeword of the `i`-th unit information vector: rows `1:k` are the
 identity, rows `k+1:n` the parity submatrix `P`, with row `k + t` carrying
-`γ_{n-k-t}`. Reproduces the ICD's Annex B attachment for `(n, k) = (255, 32)`.
+`γ_{n-k-t}`. For `(n, k) = (255, 32)` this is the matrix as defined in the ICD, which
+attaches it as Annex B.
 
 [`rs_erasure_decode!`](@ref) needs only `G`, so this is the whole codec a receiver needs.
 """

@@ -1,10 +1,11 @@
 # Reed-Solomon over GF(2^8) — the primitives behind Galileo HAS's HPVRS outer
 # layer (`src/coding/reed_solomon.jl`).
 #
-# Ground truth is the Galileo HAS SIS ICD itself: Table 42 for the generator
-# polynomial and the Annex B attachment for the 255 x 32 systematic generator
-# matrix (spot rows in `has_test_vectors.jl`). Everything else is checked by
-# field-algebra identities and encode/decode round-trips.
+# The generator polynomial and the 255 x 32 systematic generator matrix are checked
+# against the code they define (HAS SIS ICD §6.2): the polynomial's roots and the
+# codewords in the matrix's columns. Everything else is checked by field-algebra
+# identities and encode/decode round-trips. `galileo_e6b.jl` checks the encoded pages of
+# its test vectors (`has_test_vectors.jl`) on top.
 
 using Random: MersenneTwister, randperm
 using GNSSDecoder:
@@ -68,42 +69,50 @@ end
     end
 end
 
-@testset "RS generator polynomial matches HAS SIS ICD Table 42" begin
+"""
+    gf_polynomial_value(field, coefficients, x) -> UInt8
+
+Value at `x` of the polynomial over GF(256) with `coefficients`, lowest degree first,
+by Horner's rule.
+"""
+gf_polynomial_value(field, coefficients, x) = foldl(
+    (value, coefficient) ->
+        GNSSDecoder.gf_add(GNSSDecoder.gf_multiply(field, value, x), coefficient),
+    Iterators.reverse(coefficients);
+    init = 0x00,
+)
+
+@testset "RS generator polynomial of the HAS code" begin
     field = GALILEO_HAS_GF256
     g = rs_generator_polynomial(field, 223)
+    # Degree 223 and monic: the leading coefficient g_223 is 1.
     @test length(g) == 224
-    @test g[1:14] == HAS_GENERATOR_POLYNOMIAL_HEAD
-    # Monic: the leading coefficient g_223 is 1 by construction.
-    @test g[224] == HAS_GENERATOR_POLYNOMIAL_TAIL
-    # g(α^i) = 0 for every root α^1 … α^223 — the defining property, and an
-    # independent check of the coefficients (Horner over GF(256)).
-    for i in (1, 2, 57, 222, 223)
-        root = field.exponentials[i+1]
-        value = 0x00
-        for j = length(g):-1:1
-            value = GNSSDecoder.gf_add(GNSSDecoder.gf_multiply(field, value, root), g[j])
-        end
-        @test value == 0x00
-    end
+    @test g[224] == 0x01
+    # g(α^i) = 0 for every root α^1 … α^223 (HAS SIS ICD Eq. 8), checked by evaluating g
+    # rather than by building it. A monic polynomial of degree 223 with these 223
+    # distinct roots is unique, so this pins every coefficient.
+    @test all(gf_polynomial_value(field, g, field.exponentials[i+1]) == 0x00 for i = 1:223)
     # α^224 is not a root of a narrow-sense code with 223 parity symbols.
-    let root = field.exponentials[225], value = 0x00
-        for j = length(g):-1:1
-            value = GNSSDecoder.gf_add(GNSSDecoder.gf_multiply(field, value, root), g[j])
-        end
-        @test value != 0x00
-    end
+    @test gf_polynomial_value(field, g, field.exponentials[225]) != 0x00
     @test_throws ArgumentError rs_generator_polynomial(field, 0)
 end
 
-@testset "RS(255, 32) generator matrix matches HAS SIS ICD Annex B" begin
-    G = rs_systematic_generator_matrix(GALILEO_HAS_GF256, 255, 32)
+@testset "RS(255, 32) systematic generator matrix of the HAS code" begin
+    field = GALILEO_HAS_GF256
+    G = rs_systematic_generator_matrix(field, 255, 32)
     @test size(G) == (255, 32)
-    # Systematic: the first 32 rows are the identity (ICD Eq. 15).
+    # Systematic: the first 32 rows are the identity (HAS SIS ICD Eq. 15).
     @test G[1:32, :] == UInt8[UInt8(i == j) for i = 1:32, j = 1:32]
-    for (row, expected_hex) in HAS_ANNEX_B_ROWS_HEX
-        @test G[row, :] == hex2bytes(expected_hex)
+    # Every column is a codeword: row r holds the coefficient of x^(255 - r) (Eq. 12),
+    # so the polynomial vanishes at the generator's roots α^1 … α^223. A codeword is
+    # fixed by its information part, so with the identity this pins every entry.
+    for column in eachcol(G)
+        @test all(
+            gf_polynomial_value(field, reverse(column), field.exponentials[i+1]) == 0x00 for
+            i = 1:223
+        )
     end
-    @test_throws ArgumentError rs_systematic_generator_matrix(GALILEO_HAS_GF256, 32, 255)
+    @test_throws ArgumentError rs_systematic_generator_matrix(field, 32, 255)
 end
 
 @testset "RS erasure decode round-trips" begin
