@@ -342,6 +342,17 @@ SignalHealth
 DataValidityStatus
 ```
 
+Each completed subframe is published as a record of the words received, as
+broadcast, and on E1-B as the OSNMA data it carried (Galileo OSNMA SIS ICD):
+the HKROOT and MACK messages, the NMA Header and the DSM block with its DSM
+Header. Both are dated by the subframe's GST_SF, as OSNMA dates it.
+
+```@docs
+GalileoINAVSubframe
+GNSSDecoder.get_word
+GalileoOSNMAMessage
+```
+
 ### Galileo E5a
 
 ```@docs

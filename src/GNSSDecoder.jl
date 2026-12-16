@@ -20,6 +20,8 @@ export decode!,
     GalileoE5bDecoderState,
     GalileoE6BDecoderState,
     GalileoINAVData,
+    GalileoINAVSubframe,
+    GalileoOSNMAMessage,
     GalileoFNAVData,
     GalileoE6BData,
     GalileoHASMessage,
@@ -97,6 +99,7 @@ include("gps/l2c.jl")
 # Galileo. `galileo.jl`: shared definitions; `inav.jl`: I/NAV core (identical on E1-B and
 # E5b-I), with `e1b.jl` and `e5b.jl` as thin signal layers.
 include("galileo/galileo.jl")
+include("galileo/osnma.jl")
 include("galileo/inav.jl")
 include("galileo/e1b.jl")
 include("galileo/e5b.jl")

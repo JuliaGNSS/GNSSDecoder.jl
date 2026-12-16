@@ -159,7 +159,15 @@ end
         GALILEO_E1B_DATA;
         init = decoder,
     )
-    @test state.data == test_data
+    # The subframe record is checked on its own below and in `galileo_osnma.jl`.
+    @test GNSSDecoder.GalileoINAVData(state.data; subframe = nothing) == test_data
+    # The capture's subframe GST_SF 259200 holds word types 1, 3, 5 and 16; word type 5
+    # dates itself inside it, at TOW 259225.
+    subframe = state.data.subframe
+    @test (subframe.WN, subframe.TOW) == (1082, 259200)
+    @test subframe.word_types == 0b1000_0000_0001_0101
+    @test GNSSDecoder.get_bits(GNSSDecoder.get_word(subframe, 5), 128, 86, 20) == 259225
+    @test state.data.osnma === nothing # the capture's OSNMA fields are all zeros
     @test state.is_polarity_inverted == false
     @test state.num_bits_since_time_reference == 3500
     @test is_sat_healthy(state) == true
@@ -171,7 +179,8 @@ end
         GALILEO_E1B_DATA;
         init = decoder2,
     )
-    @test state.data == test_data
+    @test GNSSDecoder.GalileoINAVData(state.data; subframe = nothing) == test_data
+    @test state.data.subframe == subframe
     @test state.is_polarity_inverted == true
     @test state.num_bits_since_time_reference == 3500
     @test is_sat_healthy(state) == true

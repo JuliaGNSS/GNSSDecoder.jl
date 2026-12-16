@@ -8,7 +8,7 @@ A Julia package for decoding GNSS (Global Navigation Satellite System) navigatio
 - **GPS L1C-D**: Decodes the 100 sps CNAV-2 data stream from the modernized GPS L1C signal's data component
 - **GPS L2C**: Decodes the 50 sps CNAV data stream from the GPS L2 CM (civil-moderate) signal component
 - **GPS L5I**: Decodes the 100 sps CNAV data stream from the GPS L5 in-phase signal component
-- **Galileo E1B**: Decodes the 250 bps I/NAV data stream from Galileo E1B Open Service signals
+- **Galileo E1B**: Decodes the 250 bps I/NAV data stream from Galileo E1B Open Service signals, with the OSNMA (navigation message authentication) data it carries
 - **Galileo E5b**: Decodes the same 250 bps I/NAV data stream from the Galileo E5b in-phase (data) component
 - **Galileo E5a**: Decodes the 50 sps F/NAV data stream from the Galileo E5a in-phase (data) component
 - **Galileo E6B**: Decodes the 1000 sps C/NAV data stream from the Galileo E6-B component — the High Accuracy Service (HAS) orbit, clock and bias corrections
@@ -367,6 +367,13 @@ Similar ephemeris and clock parameters are available for Galileo, plus:
 | `BGD_E1_E5b` | E1-E5b group delay |
 | `almanacs` | Per-SV almanac dictionary (word types 7-10) |
 | `reduced_ced` | Reduced clock and ephemeris data (word type 16, E1-B only) |
+| `subframe` | The words of the last completed subframe as received, a [`GalileoINAVSubframe`](@ref) |
+| `osnma` | The OSNMA data of the last completed subframe (E1-B only), a [`GalileoOSNMAMessage`](@ref) |
+
+The subframe and OSNMA records are what OSNMA authentication needs from one
+satellite: the HKROOT and MACK messages with their NMA and DSM headers, and the
+raw words the tags authenticate, each dated by the subframe's GST. Joining DSM
+blocks across satellites and verifying keys and tags is left to the caller.
 
 ### Galileo E6B Data (High Accuracy Service)
 

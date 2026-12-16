@@ -6,12 +6,12 @@
 # page sync `0101100000`, K=7 rate-1/2 NSC FEC over a 30×8 block interleaver, even/odd
 # pairing into 128-bit nominal words, CRC-24Q over the 196 protected bits of a pair.
 #
-# The page-part layouts differ only in fields this decoder does not read (Table 38):
-# E1-B's odd part has OSNMA(40) + SAR(22) + Spare(2) where E5b-I has "Reserved 1" (64),
-# and ends in the 8-bit SSP where E5b-I has "Reserved 2". The *protected* prefix is 82
-# bits either way, the CRC sits at odd-part bits 83-106, and neither trailing 8-bit
-# field is covered. CRC scope, word extraction and word-type parsers are therefore
-# identical on both signals.
+# The page-part layouts differ only past the 16 data bits of the odd part (Table 38):
+# E1-B's has OSNMA(40) + SAR(22) + Spare(2) where E5b-I has "Reserved 1" (64), and ends
+# in the 8-bit SSP where E5b-I has "Reserved 2". The *protected* prefix is 82 bits either
+# way, the CRC sits at odd-part bits 83-106, and neither trailing 8-bit field is covered.
+# CRC scope, word extraction and word-type parsers are therefore identical on both
+# signals; only the OSNMA field is read, and only on E1-B (`galileo/osnma.jl`).
 #
 # This file holds the whole I/NAV decoder and the shared `GalileoINAVData`; `e1b.jl` and
 # `e5b.jl` carry only the `*Constants` alias, decoder-state constructor,
@@ -220,9 +220,29 @@ almanac and Reduced CED parameters (Galileo OS SIS ICD, Issue 2.2).
 
   - `reduced_ced::GalileoReducedCED`: Reduced CED for fast initial fix
 
+# Subframe and OSNMA
+
+  - `subframe::GalileoINAVSubframe`: The words of the most recently completed subframe,
+    as received
+  - `osnma::GalileoOSNMAMessage`: The OSNMA data of the most recently completed subframe
+    that carried any, with the sections its received pages carried; E1-B only (E5b-I
+    broadcasts no OSNMA)
+
+A subframe completes with its last word, or, if that word is lost, with the first word of
+a later subframe. Both records are dated by their own `WN` and `TOW`, and `data` takes them
+as soon as they complete, without waiting for a consistent ephemeris. A caller that
+decodes more than 30 s of symbols per [`decode!`](@ref) call sees only the last subframe
+of each call.
+
+Words are dated by the channel symbols received since the latest word that broadcast a
+time of week, so collecting starts once a week number (word type 0 or 5) and a time of
+week are decoded, and page parts lost in a fade leave the dates right. A time of week that
+disagrees with the count, or a second word dated to a page already received, discards the
+subframe being collected.
+
 # Reference
 
-Galileo OS SIS ICD, Issue 2.2, Tables 42-55, 67-87
+Galileo OS SIS ICD, Issue 2.2, Tables 42-55, 67-87; Galileo OSNMA SIS ICD, Issue 1.1
 """
 Base.@kwdef struct GalileoINAVData <: AbstractGalileoEphemerisData
     WN::Union{Nothing,Int64} = nothing
@@ -295,6 +315,9 @@ Base.@kwdef struct GalileoINAVData <: AbstractGalileoEphemerisData
     almanacs::Union{Nothing,SlotDictionary{GalileoAlmanac,GALILEO_ALMANAC_SLOTS}} = nothing
 
     reduced_ced::GalileoReducedCED = GalileoReducedCED()
+
+    subframe::Union{Nothing,GalileoINAVSubframe} = nothing
+    osnma::Union{Nothing,GalileoOSNMAMessage} = nothing
 end
 
 @inline function GalileoINAVData(
@@ -357,6 +380,8 @@ end
     WN_0G = data.WN_0G,
     almanacs = data.almanacs,
     reduced_ced = data.reduced_ced,
+    subframe = data.subframe,
+    osnma = data.osnma,
 )
     GalileoINAVData(
         WN,
@@ -417,6 +442,8 @@ end
         WN_0G,
         almanacs,
         reduced_ced,
+        subframe,
+        osnma,
     )
 end
 
@@ -489,6 +516,15 @@ struct GalileoINAVCache <: AbstractGNSSCache
     store); overwritten in place by `decode!`
     """
     storage::DataStorage{GalileoINAVData}
+    """
+    The subframe being collected: its words and, on E1-B, its OSNMA sections
+    """
+    subframe_collector::GalileoINAVSubframeCollector
+    """
+    Channel symbols received since the decoder was made, the clock the subframe collector
+    dates words by
+    """
+    num_symbols::Base.RefValue{Int}
 end
 
 GalileoINAVCache() = GalileoINAVCache(
@@ -499,6 +535,8 @@ GalileoINAVCache() = GalileoINAVCache(
     GalileoAlmanac(),
     GalileoViterbiScratch(GALILEO_INAV_VITERBI_K, GALILEO_INAV_VITERBI_N),
     DataStorage{GalileoINAVData}(),
+    GalileoINAVSubframeCollector(),
+    Ref(0),
 )
 
 @inline function GalileoINAVCache(
@@ -510,6 +548,8 @@ GalileoINAVCache() = GalileoINAVCache(
     almanac_chain_pos2 = cache.almanac_chain_pos2,
     viterbi = cache.viterbi,
     storage = cache.storage,
+    subframe_collector = cache.subframe_collector,
+    num_symbols = cache.num_symbols,
 )
     GalileoINAVCache(
         soft_buffer,
@@ -519,26 +559,36 @@ GalileoINAVCache() = GalileoINAVCache(
         almanac_chain_pos2,
         viterbi,
         storage,
+        subframe_collector,
+        num_symbols,
     )
 end
 
 # For another satellite (`reset_decoder_state!(state, prn)`): the even page part
-# awaiting its odd partner and the almanacs part-filled along the word-type chain.
-clear_satellite_cache(cache::GalileoINAVCache) = GalileoINAVCache(
-    cache;
-    even_page_part_bits = nothing,
-    almanac_chain_pos1 = GalileoAlmanac(),
-    almanac_chain_pos2 = GalileoAlmanac(),
-)
+# awaiting its odd partner, the almanacs part-filled along the word-type chain and the
+# subframe being collected.
+function clear_satellite_cache(cache::GalileoINAVCache)
+    clear!(cache.subframe_collector)
+    GalileoINAVCache(
+        cache;
+        even_page_part_bits = nothing,
+        almanac_chain_pos1 = GalileoAlmanac(),
+        almanac_chain_pos2 = GalileoAlmanac(),
+    )
+end
 
 # `soft_page` and the Viterbi handle are scratch (overwritten before being read), as
-# is `GalileoE6BCache`'s `fec_window`, so they are excluded. `storage` only backs
-# `raw_data` and `data`, which the state compares itself.
+# is `GalileoE6BCache`'s `fec_window`, so they are excluded. The running symbol count is
+# only read as the symbols received since the collector's time reference, so that is what
+# is compared. `storage` only backs `raw_data` and `data`, which the state compares itself.
 function Base.:(==)(a::GalileoINAVCache, b::GalileoINAVCache)
     deques_equal(a.soft_buffer, b.soft_buffer) &&
         a.even_page_part_bits == b.even_page_part_bits &&
         a.almanac_chain_pos1 == b.almanac_chain_pos1 &&
-        a.almanac_chain_pos2 == b.almanac_chain_pos2
+        a.almanac_chain_pos2 == b.almanac_chain_pos2 &&
+        a.subframe_collector == b.subframe_collector &&
+        symbols_since_anchor(a.subframe_collector, a.num_symbols[]) ==
+        symbols_since_anchor(b.subframe_collector, b.num_symbols[])
 end
 
 # Flush a completed almanac-chain position into the raw almanac store, **overwriting**
@@ -602,8 +652,9 @@ $(TYPEDSIGNATURES)
 
 Reset a Galileo I/NAV decoder state after a signal loss or reacquisition.
 
-Clears the bit buffers and time-of-week (TOW) field but keeps other decoded ephemeris
-and clock data in `raw_data`, for faster recovery after brief outages.
+Clears the bit buffers, the time-of-week (TOW) field and the subframe and OSNMA records,
+with the subframe being collected, but keeps other decoded ephemeris and clock data in
+`raw_data`, for faster recovery after brief outages.
 
 !!! note
 
@@ -635,18 +686,29 @@ state = decode!(state, new_bits, num_bits)
 function reset_decoder_state!(state::GNSSDecoderState{<:GalileoINAVData})
     # Keep `raw_data` except TOW so a receiver can use the satellite after reacquisition
     # without re-decoding everything. WN is kept (resetting it would delay recovery),
-    # which is wrong for a few seconds if a new week began during the outage.
+    # which is wrong if a new week began during the outage, until the next word type 5
+    # or 0 broadcasts the new one; the subframe collector then dates its words afresh.
+    # The subframe being collected is dropped with the time it was dated by.
     empty!(state.cache.soft_buffer)
+    clear!(state.cache.subframe_collector)
     GNSSDecoderState(
         state;
         raw_data = GalileoINAVData(
             state.raw_data;
             TOW = nothing,
             num_bits_since_time_reference_at_last_TOW = nothing,
+            subframe = nothing,
+            osnma = nothing,
         ),
         data = GalileoINAVData(),
         num_bits_since_time_reference = nothing,
     )
+end
+
+# Count every channel symbol: the subframe collector dates words by it.
+function count_symbols!(state::GNSSDecoderState{<:GalileoINAVData}, num_symbols::Int)
+    state.cache.num_symbols[] += num_symbols
+    return state
 end
 
 # No `packed_buffer_type` method: `try_sync` reads the page-sync patterns straight from
@@ -1073,9 +1135,110 @@ function decode_sync_unit(state::GNSSDecoderState{<:GalileoINAVData}, ::Bool)
                     raw_data = GalileoINAVData(state.raw_data; reduced_ced),
                 )
             end
+            # Word types 5 and 6 broadcast the time of week, and the Spare Word does when
+            # its Time field is '10'.
+            broadcasts_TOW =
+                data_type == 5 ||
+                data_type == 6 ||
+                (data_type == 0 && get_bits(data, 128, 7, 2) == 2)
+            state = collect_word(state, bits, data, Int(data_type), broadcasts_TOW)
         end
     end
     return state
+end
+
+# Whether a signal's odd page parts carry the OSNMA field: E1-B's do, E5b-I has
+# "Reserved 1" in its place (OS SIS ICD Table 38).
+carries_osnma(::GalileoINAVConstants) = false
+carries_osnma(::GalileoINAVConstants{:GalileoE1B}) = true
+
+"""
+    collect_word(state, odd_bits, word, word_type, broadcasts_TOW) -> state
+
+Add a CRC-valid word to the subframe being collected and, on E1-B, the OSNMA field of its
+odd page part `odd_bits`; publish the subframe into `raw_data` once it is complete.
+
+A word that broadcast a time of week (`broadcasts_TOW`) dates itself and becomes the
+reference the next words are dated from by the channel symbols received since. If its time
+disagrees with that count, the words collected since the last reference are dated wrong,
+and the subframe being collected is discarded; so it is if a word is dated to a page
+already received.
+"""
+function collect_word(
+    state::GNSSDecoderState{<:GalileoINAVData},
+    odd_bits::UInt128,
+    word::UInt128,
+    word_type::Int,
+    broadcasts_TOW::Bool,
+)
+    raw = state.raw_data
+    collector = state.cache.subframe_collector
+    num_symbols = state.cache.num_symbols[]
+    counted_time = counted_word_time(collector, num_symbols)
+    WN = raw.WN
+    TOW = raw.TOW
+    time = counted_time
+    if broadcasts_TOW && WN !== nothing && TOW !== nothing
+        time = WN * SECONDS_PER_WEEK + TOW
+        if counted_time !== nothing
+            # Word type 6 broadcasts a time of week but no week number, so early in a week
+            # the week number can still be the previous week's: take the week the count
+            # points to. Word types 5 and 0 broadcast their own week number, which wins
+            # over the count: it corrects an anchor dated by a stale week number (a word
+            # type 6 decoded first after a reset that spanned a new week).
+            if word_type == 6
+                time +=
+                    SECONDS_PER_WEEK * round(Int, (counted_time - time) / SECONDS_PER_WEEK)
+            end
+            time == counted_time || restart!(collector, GALILEO_INAV_NO_SUBFRAME)
+        end
+        collector.anchor_time = time
+        collector.anchor_symbols = num_symbols
+    end
+    time === nothing && return state
+    offset = mod(time, GALILEO_INAV_SUBFRAME_SECONDS)
+    GST_SF = time - offset
+    if collector.GST_SF != GST_SF
+        state = publish_subframe(state)
+        restart!(collector, GST_SF)
+    end
+    # Dummy Messages carry no OSNMA data (OSNMA SIS ICD §2); alert pages never get here.
+    collects_osnma =
+        carries_osnma(state.constants) && word_type != GALILEO_INAV_DUMMY_WORD_TYPE
+    page = offset ÷ 2
+    # A second word dated to a page already received means the words are dated wrong:
+    # discard what was collected rather than keep two words, or merge two OSNMA fields, for
+    # one page.
+    has_page(collector, page) && restart!(collector, GST_SF)
+    add_word!(collector, word, word_type, page)
+    if collects_osnma
+        field = UInt64(
+            get_bits(odd_bits, 114, GALILEO_OSNMA_FIELD_START, GALILEO_OSNMA_FIELD_BITS),
+        )
+        add_osnma_field!(collector, field, page)
+    end
+    # The last word of a subframe begins 1 or 2 s before its end.
+    if offset >= GALILEO_INAV_SUBFRAME_SECONDS - 2
+        state = publish_subframe(state)
+        restart!(collector, GALILEO_INAV_NO_SUBFRAME)
+    end
+    return state
+end
+
+# Move the collected subframe, and its OSNMA message if it carried one, into `raw_data`.
+function publish_subframe(state::GNSSDecoderState{<:GalileoINAVData})
+    collector = state.cache.subframe_collector
+    is_collecting(collector) || return state
+    raw = state.raw_data
+    subframe = collected_subframe(collector)
+    if subframe !== nothing
+        raw = GalileoINAVData(raw; subframe)
+    end
+    osnma = collected_osnma_message(collector)
+    if osnma !== nothing
+        raw = GalileoINAVData(raw; osnma)
+    end
+    return GNSSDecoderState(state; raw_data = raw)
 end
 
 function validate_data(state::GNSSDecoderState{<:GalileoINAVData})
@@ -1113,6 +1276,28 @@ function validate_data(state::GNSSDecoderState{<:GalileoINAVData})
             data,
             num_bits_since_time_reference,
         )
+    else
+        state = publish_subframe_records(state)
     end
     return state
+end
+
+# The subframe and OSNMA records stand on their own (each page passed the CRC-24Q and
+# they carry their own time), so `data` takes them as they complete, also while the
+# ephemeris is not yet consistent.
+function publish_subframe_records(state::GNSSDecoderState{<:GalileoINAVData})
+    raw = state.raw_data
+    data = state.data
+    subframe = raw.subframe
+    osnma = raw.osnma
+    is_new_subframe = subframe !== nothing && subframe !== data.subframe
+    is_new_osnma = osnma !== nothing && osnma !== data.osnma
+    is_new_subframe || is_new_osnma || return state
+    if is_new_subframe
+        data = GalileoINAVData(data; subframe)
+    end
+    if is_new_osnma
+        data = GalileoINAVData(data; osnma)
+    end
+    return GNSSDecoderState(state; data)
 end

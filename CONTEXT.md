@@ -34,15 +34,17 @@ code; this file is for naming and meaning only.
   OS SIS ICD (Issue 2.2 §4.3.1) states E1-B and E5b-I use "the same page layout
   … only page sequencing is different", so they share one decoder core
   (`src/galileo/inav.jl`) and the `GalileoINAVData` container, the way L5I/L2C
-  share the GPS CNAV core. The page parts differ only in fields this decoder
-  never reads: E1-B's odd part spends 64 bits on OSNMA(40) + SAR(22) + Spare(2)
+  share the GPS CNAV core. The page parts differ only past the odd part's 16
+  data bits: E1-B's odd part spends 64 bits on OSNMA(40) + SAR(22) + Spare(2)
   where E5b-I has one "Reserved 1" field, and ends in the 8-bit SSP where E5b-I
   has "Reserved 2" — both 64 + 8, both leaving the CRC-protected prefix at 82
-  bits and neither trailing field CRC-protected. Word types 16 (Reduced CED) and
+  bits and neither trailing field CRC-protected. Of these only E1-B's OSNMA
+  field is read (see **OSNMA** below). Word types 16 (Reduced CED) and
   17-20 (FEC2 RS CED) are E1-B only (Table 40), so an E5b decoder simply never
-  sees them. The only decode difference is that `is_sat_healthy` reports the E5b
-  facet of word type 5 instead of the E1-B/C facet; `GalileoE5bDecoderState(prn)`
-  is the E5b constructor (`GalileoE5bQ` is the dataless pilot).
+  sees them. Beyond OSNMA, the only decode difference is that `is_sat_healthy`
+  reports the E5b facet of word type 5 instead of the E1-B/C facet;
+  `GalileoE5bDecoderState(prn)` is the E5b constructor (`GalileoE5bQ` is the
+  dataless pilot).
 - **Galileo E5a** (`GalileoE5aDecoderState`) — 50 sps F/NAV broadcast on the
   E5a-I component. Page = 500 channel symbols = 10 seconds = a 12-symbol sync
   pattern + 488 encoded symbols. Same K=7 rate-1/2 NSC convolutional code as
@@ -279,7 +281,9 @@ The same word means different things in different ICDs. Within this codebase:
 - **subframe** — for GPS L1 C/A: one of five 300-bit blocks (LNAV). For L1C-D:
   a block inside a CNAV-2 frame. For BeiDou B1I/B3I: one of five 300-bit
   blocks (6 s in D1, 0.6 s in D2). For B1C: one of the three FEC blocks of a
-  B-CNAV1 frame (72 + 1200 + 528 symbols). For L5I and Galileo: not used.
+  B-CNAV1 frame (72 + 1200 + 528 symbols). For Galileo I/NAV: the 30-second
+  block of 15 words (OS SIS ICD Table 41), dated as OSNMA dates it, by GST_SF
+  (see **OSNMA**). For L5I and the other Galileo messages: not used.
 - **message** — L5I: one 300-bit CNAV unit (6 seconds), self-delimiting via
   preamble + CRC; there is no frame/subframe hierarchy. BeiDou B2a/B2b: the
   288-/486-bit unit inside one frame, likewise typed (MesType) and
@@ -304,6 +308,34 @@ The same word means different things in different ICDs. Within this codebase:
   decoder synchronises on (subframe for GPS L1 C/A and BeiDou B1I/B3I, page
   for Galileo — including one C/NAV page on E6-B — frame for L1C-D, B1C, B2a,
   and B2b, message for L5I).
+
+## OSNMA
+
+Open Service Navigation Message Authentication, Galileo OSNMA SIS ICD Issue 1.1,
+broadcast on E1-B only, in the 40-bit OSNMA field of every nominal odd page part:
+8 bits of the **HKROOT** message and 32 of the **MACK** message. A subframe's 15
+fields join into one 120-bit HKROOT (NMA Header, DSM Header, a 104-bit **DSM
+block**) and one 480-bit MACK (tags, their Tag-Info, a TESLA key). A satellite
+outside the OSNMA subset sends zeros.
+
+- **GST_SF** — the GST that dates a subframe: "the E1 sub-frame start time minus
+  1 second", a multiple of 30 s. A broadcast TOW dates the start of its word's
+  even page part, so the page part starting at TOW `t` is in the subframe
+  `t - mod(t, 30)`, and its OSNMA field is section `mod(t, 30) ÷ 2`.
+- **DSM** — Digital Signature Message, a DSM-KROOT (DSM ID 0-11) or DSM-PKR
+  (12-15) of 7 to 16 blocks, one block per satellite per subframe, numbered by
+  `BID`. Satellites broadcast blocks of the same DSM, so a DSM joins blocks from
+  several satellites.
+
+The decoder publishes per satellite what needs no other satellite:
+`GalileoOSNMAMessage` (the two messages, NMA Header, DSM Header and block) and
+`GalileoINAVSubframe` (the words, as broadcast, that the tags authenticate). Both are
+made from the pages received, also when some were lost, with a mask of what came: an
+OSNMA **section** is the 40-bit field of one page, section `k` (0-14) that of page `k`.
+Joining DSMs and splitting the MACK, whose tag and key sizes a DSM-KROOT gives,
+are left to the caller, as is every verification. Words between two times of
+week are dated by channel symbols counted since the earlier one, which keeps a
+fade from shifting OSNMA sections.
 
 ## TOI (Time of Interval)
 
