@@ -1,21 +1,16 @@
 # Galileo E6-B C/NAV (High Accuracy Service) decoder tests.
 #
-# Ground truth is the Galileo HAS SIS ICD's own worked examples, transcribed in
-# `has_test_vectors.jl`: Annex C's sample C/NAV page and Annex D's two complete
-# HPVRS decoding examples, including the field values the ICD states they decode
-# to. The Reed-Solomon layer underneath is tested separately in
-# `reed_solomon.jl` (against the ICD's Annex B generator matrix and Table 42
-# generator polynomial).
+# The test vectors are this package's own, from `has_test_vectors.jl`: a sample C/NAV page
+# and two complete HAS messages, given field by field and as the pages that broadcast
+# them. The Reed-Solomon layer underneath is tested separately in `reed_solomon.jl`.
 #
-# The ICD gives decoded pages, not E6-B symbols, so — as in the E5a tests — each
-# page is re-encoded through the transmit chain (rate-1/2 K=7 NSC convolutional
-# code with G2 inverted, 123×8 block interleave, 16-symbol sync prefix, shared
-# helpers in `galileo_test_utils.jl`) to synthesise the on-air soft-bit
-# stream, and the full `decode` path is driven from there. Because the *decoded
-# field values* are compared against the ICD's independent statement of them, a
-# shared encode/decode error cannot mask a field-layout mistake; and for Annex C
-# the 486 page bits come from the ICD verbatim, CRC included, so the CRC scope is
-# checked against a checksum this package did not compute.
+# As in the E5a tests, each page is encoded through the transmit chain (rate-1/2 K=7 NSC
+# convolutional code with G2 inverted, 123×8 block interleave, 16-symbol sync prefix,
+# shared helpers in `galileo_test_utils.jl`) to synthesise the on-air soft-bit stream, and
+# the full `decode` path is driven from there. The decoded fields are compared with every
+# field the messages were built from, by a builder that shares no code with the parser;
+# the reassembled octets and the sample page, its CRC included, are compared with the
+# frozen vectors.
 
 using Unitful: Hz
 using GNSSDecoder: crc24q
@@ -31,7 +26,7 @@ const GALILEO_E6B_SYNC = (1, 0, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0)
 Build the 486 information bits of one C/NAV page from a 24-bit HAS Page Header
 and 53 HAS Encoded Page octets, appending the CRC-24Q over the leading 462 bits
 (HAS SIS ICD Table 5, §2.3.3). The 14 reserved bits default to all ones, as they
-are in the ICD's Annex C sample page.
+are in `HAS_SAMPLE_PAGE_HEX`.
 """
 function e6b_page_bits(
     header::Integer,
@@ -77,16 +72,16 @@ e6b_symbol_stream(pages::Vector{Vector{Bool}}) =
     galileo_symbol_stream(pages, GALILEO_E6B_SYNC, 123)
 
 """
-The 486 bits of the ICD's Annex C sample page, taken verbatim from its hex.
+The 486 bits of the sample C/NAV page, taken verbatim from `HAS_SAMPLE_PAGE_HEX`.
 """
-function e6b_annex_c_page_bits()
-    value = parse(BigInt, HAS_ANNEX_C_PAGE_HEX; base = 16)
+function e6b_sample_page_bits()
+    value = parse(BigInt, HAS_SAMPLE_PAGE_HEX; base = 16)
     Bool[(value >> (512 - i)) & 1 == 1 for i = 1:486]
 end
 
 """
-Pages of one Annex D example, wrapped in HAS Page Headers. `has_status` defaults
-to operational so the decoder reports the satellite as usable.
+Pages of one example of `has_test_vectors.jl`, wrapped in HAS Page Headers.
+`has_status` defaults to operational so the decoder reports the satellite as usable.
 """
 function e6b_example_pages(example; has_status = 1, MID = example.MID)
     map(enumerate(example.page_ids)) do (index, page_id)
@@ -100,6 +95,18 @@ end
 Drive `decode` over a whole symbol stream in one call.
 """
 e6b_decode_stream(state, stream) = decode!(state, stream, length(stream))
+
+"""
+The value of a correction field as decoded from its broadcast value `raw`: `nothing` for
+its "data not available" value, else `raw` times its scale factor `lsb`.
+"""
+has_scaled(raw, not_available, lsb) = raw == not_available ? nothing : raw * lsb
+
+"""
+The fields `names` of every entry of `entries`, one tuple per entry.
+"""
+has_fields(entries, names...) =
+    [map(name -> getproperty(entry, name), names) for entry in entries]
 
 @testset "Galileo E6-B constructor" begin
     decoder = GalileoE6BDecoderState(1)
@@ -131,12 +138,11 @@ end
     @test isnothing(GNSSDecoder.e6b_validity_interval(15))
 end
 
-@testset "Galileo E6-B page layout matches HAS SIS ICD Annex C" begin
-    bits = e6b_annex_c_page_bits()
+@testset "Galileo E6-B page layout of the sample C/NAV page" begin
+    bits = e6b_sample_page_bits()
     @test length(bits) == 486
-    # The ICD's own page carries the ICD's own checksum: CRC-24Q over all 486
-    # bits (462 message + 24 CRC) must vanish. This is the strongest available
-    # check on the CRC scope, since the checksum is not one we computed.
+    # The page carries its frozen checksum: CRC-24Q over all 486 bits (462 message +
+    # 24 CRC) must vanish.
     @test crc24q(bits) == 0
     # ...and the 462-bit scope reproduces the broadcast checksum exactly.
     stored = UInt32(0)
@@ -144,23 +150,23 @@ end
         stored = (stored << 1) | UInt32(b)
     end
     @test crc24q(bits[1:462]) == stored
-    # Reserved field is all ones in this page (ICD Annex C).
+    # Reserved field is all ones in this page.
     @test all(bits[1:14])
 
-    # Re-encode the ICD's page and drive it through the production decode path:
+    # Re-encode the page and drive it through the production decode path:
     # sync → 123×8 deinterleave → Viterbi → CRC → header → encoded-page octets.
     decoder = GalileoE6BDecoderState(1)
     decoder = e6b_decode_stream(decoder, e6b_symbol_stream([bits]))
     @test decoder.cache.page_counter[] == 1
-    # MS = 15, so one page cannot complete the message; it must be held.
+    # MS = 16, so one page cannot complete the message; it must be held.
     groups = decoder.cache.page_groups
-    @test haskey(groups, HAS_ANNEX_C_HEADER.MID)
-    group = groups[HAS_ANNEX_C_HEADER.MID]
-    @test group.MT == HAS_ANNEX_C_HEADER.MT
-    @test group.MS == HAS_ANNEX_C_HEADER.MS
+    @test haskey(groups, HAS_SAMPLE_PAGE_HEADER.MID)
+    group = groups[HAS_SAMPLE_PAGE_HEADER.MID]
+    @test group.MT == HAS_SAMPLE_PAGE_HEADER.MT
+    @test group.MS == HAS_SAMPLE_PAGE_HEADER.MS
     @test length(group.page_ids) == 1
-    @test group.page_ids[1] == HAS_ANNEX_C_HEADER.page_id
-    @test group.octets[1, :] == hex2bytes(HAS_ANNEX_C_ENCODED_PAGE_HEX)
+    @test group.page_ids[1] == HAS_SAMPLE_PAGE_HEADER.page_id
+    @test group.octets[1, :] == hex2bytes(HAS_SAMPLE_ENCODED_PAGE_HEX)
     # HAS status 0 = test mode: decoded, but not reported as usable.
     @test decoder.raw_data.HASS == GNSSDecoder.has_test_mode
     @test !is_sat_healthy(decoder)
@@ -192,11 +198,32 @@ end
     end
 end
 
-@testset "Galileo E6-B HPVRS reassembly matches HAS SIS ICD Annex D" begin
+@testset "Galileo HAS test vectors encode their contents" begin
+    # The frozen octets are the messages built from the contents the decode tests check
+    # against, and the frozen pages are what this package's RS(255, 32) code encodes
+    # them to: the contents, the vectors and the code cannot drift apart.
+    for (example, content) in
+        ((HAS_EXAMPLE_1, HAS_EXAMPLE_1_CONTENT), (HAS_EXAMPLE_2, HAS_EXAMPLE_2_CONTENT))
+        message = has_message_octets(content, example.MS)
+        @test message == has_octets(example.message_octets_hex...)
+        @test has_encode_pages(message, example.MS, example.page_ids) ==
+              hex2bytes.(example.encoded_pages_hex)
+    end
+    # A systematic Page ID p ≤ MS broadcasts the non-encoded page M_p itself.
+    @test HAS_EXAMPLE_1.page_ids[1:3] == [3, 8, 14]
+    @test HAS_EXAMPLE_1.encoded_pages_hex[1:3] ==
+          HAS_EXAMPLE_1.message_octets_hex[[3, 8, 14]]
+    # The sample page is example 1's Page ID 40, in test mode.
+    header = e6b_header(; has_status = 0, MT = 1, MID = 12, MS = 16, page_id = 40)
+    @test e6b_page_bits(header, hex2bytes(HAS_SAMPLE_ENCODED_PAGE_HEX)) ==
+          e6b_sample_page_bits()
+end
+
+@testset "Galileo E6-B HPVRS reassembly of the HAS examples" begin
     # The step between "k valid pages collected" and "a HAS message": the
-    # Reed-Solomon erasure decode. Checked against the ICD's own statement of the
-    # reassembled message octets, independently of how they are later parsed —
-    # so a reassembly error cannot hide behind a compensating parse error.
+    # Reed-Solomon erasure decode. Checked against the frozen message octets,
+    # independently of how they are later parsed — so a reassembly error cannot hide
+    # behind a compensating parse error.
     for example in (HAS_EXAMPLE_1, HAS_EXAMPLE_2)
         cache = GNSSDecoder.GalileoE6BCache()
         group = nothing
@@ -225,11 +252,12 @@ end
     end
 end
 
-@testset "Galileo E6-B HAS message matches HAS SIS ICD Annex D example 1" begin
+@testset "Galileo E6-B decodes HAS example 1" begin
+    content = HAS_EXAMPLE_1_CONTENT
     decoder = GalileoE6BDecoderState(1)
     pages = e6b_example_pages(HAS_EXAMPLE_1)
     decoder = e6b_decode_stream(decoder, e6b_symbol_stream(pages))
-    @test decoder.cache.page_counter[] == 15
+    @test decoder.cache.page_counter[] == 16
     # A completed message clears its page group.
     @test isempty(decoder.cache.page_groups)
     @test decoder.raw_data.HASS == GNSSDecoder.has_operational_mode
@@ -239,14 +267,13 @@ end
 
     message = decoder.data.message
     @test !isnothing(message)
-    @test message.message_id == 15
+    @test message.message_id == 12
     @test message.message_type == 1
-    @test message.message_size == 15
-    # ICD Annex D, message header: TOH 0, flags [1 1 0 0 1 1], Mask ID 0,
-    # IOD Set ID 11.
-    @test message.TOH == 0
-    @test message.mask_id == 0
-    @test message.IOD_set_id == 11
+    @test message.message_size == 16
+    # Message header: TOH 1820, flags [1 1 0 0 1 1], Mask ID 4, IOD Set ID 21.
+    @test message.TOH == 1820
+    @test message.mask_id == 4
+    @test message.IOD_set_id == 21
     @test !isnothing(message.mask)
     @test !isnothing(message.orbit_corrections)
     @test isnothing(message.clock_corrections)
@@ -254,40 +281,52 @@ end
     @test !isnothing(message.code_biases)
     @test !isnothing(message.phase_biases)
 
-    # ICD Annex D, mask: N_sys = 2; GPS (GNSS ID 0) with 31 satellites, signals
-    # {0, 7}, Cell Mask present, Nav Message 0; Galileo (GNSS ID 2) with 22
-    # satellites, signals {1, 4, 7, 13}, no Cell Mask, Nav Message 0.
+    # Mask: N_sys = 2; GPS (GNSS ID 0) with 29 satellites, signals {0, 7, 9} and a Cell
+    # Mask; Galileo (GNSS ID 2) with 26 satellites, signals {1, 4, 8, 15} and none.
     mask = message.mask
-    @test mask.mask_id == 0
+    @test mask.mask_id == 4
     @test length(mask.satellite_masks) == 2
     gps, galileo = mask.satellite_masks
     @test gps.GNSS_ID == 0
-    @test gps.SVIDs == vcat(1:10, 12:32)
-    @test gps.signal_indices == [0, 7]
-    @test !isnothing(gps.cell_mask)
-    @test size(gps.cell_mask) == (31, 2)
+    @test gps.SVIDs == vcat(1:3, 5:10, 12:17, 19:32)
+    @test gps.signal_indices == [0, 7, 9]
+    @test gps.cell_mask == content.mask[1].cell_mask
+    @test gps.cell_mask[1:4, :] == Bool[1 1 1; 1 1 0; 1 0 0; 1 1 0]
     @test gps.nav_message_index == 0
     @test galileo.GNSS_ID == 2
-    @test galileo.SVIDs ==
-          [1, 2, 3, 4, 5, 7, 8, 9, 11, 12, 13, 15, 19, 21, 24, 25, 26, 27, 30, 31, 33, 36]
-    @test galileo.signal_indices == [1, 4, 7, 13]
+    @test galileo.SVIDs == content.mask[2].SVIDs
+    @test galileo.signal_indices == [1, 4, 8, 15]
     @test isnothing(galileo.cell_mask)
     @test galileo.nav_message_index == 0
-    @test sum(length(m.SVIDs) for m in mask.satellite_masks) == 53
+    @test sum(length(m.SVIDs) for m in mask.satellite_masks) == 55
     # The mask is remembered under its Mask ID for later messages.
-    @test decoder.data.masks[0] == mask
+    @test decoder.data.masks[4] == mask
 
-    # ICD Annex D, orbit corrections: Validity Interval Index 10 = 300 s, one
-    # entry per masked satellite, GPS first.
+    # Orbit corrections: Validity Interval Index 11 = 600 s, one entry per masked
+    # satellite, GPS first.
     orbit = message.orbit_corrections
-    @test orbit.validity_interval == 300
-    @test orbit.mask_id == 0 && orbit.IOD_set_id == 11 && orbit.TOH == 0
-    @test length(orbit.corrections) == 53
-    let c = orbit.corrections[1]     # G01: 96, 0.0500, 0.4160, 0.2960
-        @test (c.GNSS_ID, c.SVID, c.IOD_ref) == (0, 1, 96)
-        @test c.δ_radial ≈ 0.05
-        @test c.δ_in_track ≈ 0.416
-        @test c.δ_cross_track ≈ 0.296
+    expected = content.orbit.corrections
+    @test orbit.validity_interval == 600
+    @test orbit.mask_id == 4 && orbit.IOD_set_id == 21 && orbit.TOH == 1820
+    ids = (:GNSS_ID, :SVID, :IOD_ref)
+    @test has_fields(orbit.corrections, ids...) == has_fields(expected, ids...)
+    @test isequal(
+        [c.δ_radial for c in orbit.corrections],
+        [has_scaled(e.radial, HAS_RADIAL_NOT_AVAILABLE, 0.0025) for e in expected],
+    )
+    @test isequal(
+        [c.δ_in_track for c in orbit.corrections],
+        [has_scaled(e.in_track, HAS_TRACK_NOT_AVAILABLE, 0.008) for e in expected],
+    )
+    @test isequal(
+        [c.δ_cross_track for c in orbit.corrections],
+        [has_scaled(e.cross_track, HAS_TRACK_NOT_AVAILABLE, 0.008) for e in expected],
+    )
+    let c = orbit.corrections[1]     # G01: 37, -7.1450, -10.5120, -0.9280
+        @test (c.GNSS_ID, c.SVID, c.IOD_ref) == (0, 1, 37)
+        @test c.δ_radial ≈ -7.145
+        @test c.δ_in_track ≈ -10.512
+        @test c.δ_cross_track ≈ -0.928
     end
     let c = orbit.corrections[2]     # G02: the "data not available" sentinels
         @test (c.GNSS_ID, c.SVID, c.IOD_ref) == (0, 2, 0)
@@ -295,59 +334,75 @@ end
         @test isnothing(c.δ_in_track)
         @test isnothing(c.δ_cross_track)
     end
-    let c = orbit.corrections[32]    # E01: 18, -0.0825, 0.4480, -0.3760
-        @test (c.GNSS_ID, c.SVID, c.IOD_ref) == (2, 1, 18)
-        @test c.δ_radial ≈ -0.0825
-        @test c.δ_in_track ≈ 0.448
-        @test c.δ_cross_track ≈ -0.376
+    let c = orbit.corrections[3]     # G03: the ends of each range (ICD Table 25)
+        @test c.δ_radial ≈ 10.2375
+        @test c.δ_in_track ≈ -16.376
+        @test c.δ_cross_track ≈ 16.376
     end
-    let c = orbit.corrections[53]    # E36: 18, -0.1500, -0.0240, -0.0720
-        @test (c.GNSS_ID, c.SVID, c.IOD_ref) == (2, 36, 18)
-        @test c.δ_radial ≈ -0.15
-        @test c.δ_in_track ≈ -0.024
-        @test c.δ_cross_track ≈ -0.072
+    let c = orbit.corrections[30]    # E02: a Reference IOD only 10 bits can hold
+        @test (c.GNSS_ID, c.SVID, c.IOD_ref) == (2, 2, 646)
+        @test c.δ_radial ≈ 0.6275
+        @test c.δ_in_track ≈ -4.256
+        @test c.δ_cross_track ≈ -11.576
     end
-    # Every Galileo entry in this example references IODnav 15, 17 or 18.
-    @test all(c.IOD_ref in (15, 17, 18) for c in orbit.corrections if c.GNSS_ID == 2)
+    # A single field unavailable leaves the others.
+    let c = orbit.corrections[40]    # E13
+        @test isnothing(c.δ_radial)
+        @test c.δ_in_track ≈ -11.136
+        @test c.δ_cross_track ≈ 11.864
+    end
+    let c = orbit.corrections[41]    # E14
+        @test c.δ_radial ≈ -6.31
+        @test c.δ_in_track ≈ -5.272
+        @test isnothing(c.δ_cross_track)
+    end
 
-    # ICD Annex D, code biases: Validity Interval Index 14 = 3600 s. GPS carries
-    # one or two biases per satellite as the Cell Mask dictates (23 satellites
-    # with two, 8 with one); Galileo carries four for each of its 22.
+    # Code biases: Validity Interval Index 13 = 1800 s. GPS carries one to three biases
+    # per satellite as the Cell Mask dictates (57 in all); Galileo carries four for each
+    # of its 26.
     code = message.code_biases
-    @test code.validity_interval == 3600
-    @test length(code.corrections) == 142
-    @test count(c -> c.GNSS_ID == 0, code.corrections) == 54
-    @test count(c -> c.GNSS_ID == 2, code.corrections) == 88
-    let c = code.corrections[1]      # G01 signal 0: 3.74 m
-        @test (c.GNSS_ID, c.SVID, c.signal_index) == (0, 1, 0)
-        @test c.bias ≈ 3.74
-    end
-    let c = code.corrections[2]      # G01 signal 7: 5.72 m
-        @test (c.GNSS_ID, c.SVID, c.signal_index) == (0, 1, 7)
-        @test c.bias ≈ 5.72
-    end
-    let c = code.corrections[3]      # G02: only signal 0 (Cell Mask), -4.38 m
-        @test (c.GNSS_ID, c.SVID, c.signal_index) == (0, 2, 0)
-        @test c.bias ≈ -4.38
-    end
-    let e01 = filter(c -> c.GNSS_ID == 2 && c.SVID == 1, code.corrections)
-        @test [c.signal_index for c in e01] == [1, 4, 7, 13]
-        @test [c.bias for c in e01] ≈ [0.08, 0.14, 0.14, 1.04]
+    expected = content.code_biases.biases
+    @test code.validity_interval == 1800
+    @test length(code.corrections) == 161
+    @test count(c -> c.GNSS_ID == 0, code.corrections) == 57
+    @test count(c -> c.GNSS_ID == 2, code.corrections) == 104
+    cells = (:GNSS_ID, :SVID, :signal_index)
+    @test has_fields(code.corrections, cells...) == has_fields(expected, cells...)
+    @test isequal(
+        [c.bias for c in code.corrections],
+        [has_scaled(e.bias, HAS_BIAS_NOT_AVAILABLE, 0.02) for e in expected],
+    )
+    @test [c.signal_index for c in code.corrections[1:7]] == [0, 7, 9, 0, 7, 0, 0]
+    @test [c.SVID for c in code.corrections[1:7]] == [1, 1, 1, 2, 2, 3, 5]
+    @test [c.bias for c in code.corrections[1:4]] ≈ [-16.24, -12.02, -7.8, -3.58]
+    @test isnothing(code.corrections[5].bias)
+    @test code.corrections[6].bias ≈ 20.46
+    @test code.corrections[7].bias ≈ -20.46
+    let e02 = filter(c -> c.GNSS_ID == 2 && c.SVID == 2, code.corrections)
+        @test [c.signal_index for c in e02] == [1, 4, 8, 15]
+        @test e02[1].bias ≈ 19.6
     end
 
-    # ICD Annex D, phase biases: Validity Interval Index 5 = 60 s, and every
-    # single value is the -10.24 cycle "data not available" sentinel with a zero
-    # Phase Discontinuity Indicator. Exactly the case a decoder that folds the
-    # sentinel to 0.0 would silently corrupt.
+    # Phase biases: Validity Interval Index 6 = 90 s, over the same cells, with every
+    # Phase Discontinuity Indicator value. Galileo's signal 15 has none available: the
+    # case a decoder that folds the sentinel to 0.0 would silently corrupt.
     phase = message.phase_biases
-    @test phase.validity_interval == 60
-    @test length(phase.corrections) == 142
-    @test all(isnothing(c.bias) for c in phase.corrections)
-    @test all(c.phase_discontinuity_indicator == 0 for c in phase.corrections)
-    @test [c.signal_index for c in phase.corrections[1:2]] == [0, 7]
+    expected = content.phase_biases.biases
+    @test phase.validity_interval == 90
+    @test length(phase.corrections) == 161
+    @test has_fields(phase.corrections, cells...) == has_fields(expected, cells...)
+    @test isequal(
+        [c.bias for c in phase.corrections],
+        [has_scaled(e.bias, HAS_BIAS_NOT_AVAILABLE, 0.01) for e in expected],
+    )
+    @test has_fields(phase.corrections, :phase_discontinuity_indicator) ==
+          has_fields(expected, :phase_discontinuity_indicator)
+    @test [c.bias for c in phase.corrections[1:3]] ≈ [-8.66, -7.09, -5.52]
+    @test [c.phase_discontinuity_indicator for c in phase.corrections[1:4]] == [1, 2, 3, 0]
+    @test all(isnothing(c.bias) == (c.signal_index == 15) for c in phase.corrections)
 end
 
-@testset "Galileo E6-B HAS message matches HAS SIS ICD Annex D example 2" begin
+@testset "Galileo E6-B decodes HAS example 2" begin
     # Example 2 is a clock-only message that references the mask of another
     # message by Mask ID, so it can only be parsed once example 1's mask is in.
     decoder = GalileoE6BDecoderState(1)
@@ -355,15 +410,15 @@ end
         e6b_decode_stream(decoder, e6b_symbol_stream(e6b_example_pages(HAS_EXAMPLE_1)))
     decoder =
         e6b_decode_stream(decoder, e6b_symbol_stream(e6b_example_pages(HAS_EXAMPLE_2)))
-    @test decoder.cache.page_counter[] == 17
+    @test decoder.cache.page_counter[] == 18
 
     message = decoder.data.message
-    @test message.message_id == HAS_EXAMPLE_2.MID
+    @test message.message_id == 27
     @test message.message_size == 2
-    # ICD Annex D: TOH 7, flags [0 0 1 0 0 0], Mask ID 0, IOD Set ID 11.
-    @test message.TOH == 7
-    @test message.mask_id == 0
-    @test message.IOD_set_id == 11
+    # Message header: TOH 3599, flags [0 0 1 0 0 0], Mask ID 4, IOD Set ID 21.
+    @test message.TOH == 3599
+    @test message.mask_id == 4
+    @test message.IOD_set_id == 21
     @test isnothing(message.mask)          # referenced, not carried
     @test isnothing(message.orbit_corrections)
     @test !isnothing(message.clock_corrections)
@@ -376,34 +431,49 @@ end
     @test decoder.data.clock_corrections === message.clock_corrections
 
     clock = message.clock_corrections
-    @test clock.validity_interval == 60     # Validity Interval Index 5
-    @test length(clock.corrections) == 53
-    # ICD Annex D prints the raw Delta Clock Multiplier fields (2 for GPS, 0 for
-    # Galileo) and the *un-multiplied* corrections. Table 29 maps those raw
-    # fields to multipliers 3 and 1, so the usable corrections are the printed
-    # values times 3 and 1 respectively.
-    @test all(c.multiplier == 3 for c in clock.corrections if c.GNSS_ID == 0)
-    @test all(c.multiplier == 1 for c in clock.corrections if c.GNSS_ID == 2)
-    let c = clock.corrections[1]            # G01: -6.4100 × 3
+    expected = HAS_EXAMPLE_2_CONTENT.clock.corrections
+    @test clock.validity_interval == 20     # Validity Interval Index 3
+    @test length(clock.corrections) == 55
+    @test has_fields(clock.corrections, :GNSS_ID, :SVID) ==
+          has_fields(expected, :GNSS_ID, :SVID)
+    # Table 29 maps the Delta Clock Multiplier fields, 0 for GPS and 2 for Galileo, to
+    # the multipliers 1 and 3: the field is not the multiplier itself.
+    @test all(c.multiplier == 1 for c in clock.corrections if c.GNSS_ID == 0)
+    @test all(c.multiplier == 3 for c in clock.corrections if c.GNSS_ID == 2)
+    # Scaled as broadcast, then multiplied: the parser's order of operations.
+    δ_clock = [
+        e.δ_clock in (HAS_CLOCK_NOT_AVAILABLE, HAS_CLOCK_DO_NOT_USE) ? nothing :
+        e.δ_clock * 0.0025 * (e.GNSS_ID == 0 ? 1 : 3) for e in expected
+    ]
+    @test isequal([c.δ_clock for c in clock.corrections], δ_clock)
+    do_not_use = [e.δ_clock == HAS_CLOCK_DO_NOT_USE for e in expected]
+    @test [c.do_not_use for c in clock.corrections] == do_not_use
+    let c = clock.corrections[1]            # G01: -8.8075 × 1
         @test (c.GNSS_ID, c.SVID) == (0, 1)
-        @test c.δ_clock ≈ -6.41 * 3
+        @test c.δ_clock ≈ -8.8075
         @test !c.do_not_use
     end
-    let c = clock.corrections[2]            # G02: -10.2400 = data not available
+    let c = clock.corrections[2]            # G02: data not available
         @test (c.GNSS_ID, c.SVID) == (0, 2)
         @test isnothing(c.δ_clock)
         @test !c.do_not_use
     end
-    let c = clock.corrections[3]            # G03: -6.0775 × 3
-        @test c.δ_clock ≈ -6.0775 * 3
+    let c = clock.corrections[5]            # G06: the most negative value, -10.2375 × 1
+        @test (c.GNSS_ID, c.SVID) == (0, 6)
+        @test c.δ_clock ≈ -10.2375
     end
-    let c = clock.corrections[32]           # E01: 0.0800 × 1
-        @test (c.GNSS_ID, c.SVID) == (2, 1)
-        @test c.δ_clock ≈ 0.08
+    let c = clock.corrections[30]           # E02: -8.355 × 3
+        @test (c.GNSS_ID, c.SVID) == (2, 2)
+        @test c.δ_clock ≈ -8.355 * 3
     end
-    let c = clock.corrections[53]           # E36: -0.1025 × 1
+    let c = clock.corrections[33]           # E05: satellite shall not be used
+        @test (c.GNSS_ID, c.SVID) == (2, 5)
+        @test isnothing(c.δ_clock)
+        @test c.do_not_use
+    end
+    let c = clock.corrections[55]           # E36: 6.86 × 3
         @test (c.GNSS_ID, c.SVID) == (2, 36)
-        @test c.δ_clock ≈ -0.1025
+        @test c.δ_clock ≈ 6.86 * 3
     end
 end
 
@@ -425,8 +495,8 @@ end
     # clock block.
     @test !isnothing(decoder.data.orbit_corrections)
     @test !isnothing(decoder.data.clock_corrections)
-    @test length(decoder.data.clock_corrections.corrections) == 53
-    @test decoder.data.clock_corrections.corrections[1].δ_clock ≈ -6.41 * 3
+    @test length(decoder.data.clock_corrections.corrections) == 55
+    @test decoder.data.clock_corrections.corrections[1].δ_clock ≈ -8.8075
 
     # ...and the released orphan is merged *underneath* the message that unlocked
     # it, not on top. The orphan completed earlier, so it must not win the
@@ -434,9 +504,9 @@ end
     # newer message carried. Example 1 is the message that just completed here, so
     # it — not the held example 2 — is the one published as "most recent".
     @test decoder.data.message.message_id == HAS_EXAMPLE_1.MID
-    @test decoder.data.message.TOH == 0
-    @test decoder.data.message.mask_id == 0
-    @test decoder.data.message.IOD_set_id == 11
+    @test decoder.data.message.TOH == 1820
+    @test decoder.data.message.mask_id == 4
+    @test decoder.data.message.IOD_set_id == 21
     @test !isnothing(decoder.data.message.orbit_corrections)
     # Every block each message carried is still published — the orphan's clock
     # block and the newer message's orbit/code/phase blocks do not collide.
@@ -792,7 +862,7 @@ end
     @test isnothing(decoder.num_bits_since_time_reference)
     @test isnothing(decoder.data.orbit_corrections)
     # Masks survive — they change only when the corrected set does.
-    @test haskey(decoder.raw_data.masks, 0)
+    @test haskey(decoder.raw_data.masks, 4)
     @test decoder.raw_data.HASS == GNSSDecoder.has_operational_mode
 
     # And a clock-only message decodes straight away on the surviving mask.
@@ -824,7 +894,7 @@ end
     decoder = e6b_decode_stream(decoder, e6b_symbol_stream(pages[end:end]))
     @test isempty(decoder.cache.page_groups)
     @test decoder.data.message.message_id == MID
-    @test haskey(decoder.raw_data.masks, 0)
+    @test haskey(decoder.raw_data.masks, 4)
 
     # An orphaned, reassembled message also survives handover and is released
     # when its missing mask subsequently arrives.
@@ -852,7 +922,7 @@ end
     example_2 = e6b_example_pages(HAS_EXAMPLE_2)
     # A one-page message (MS = 1, Page ID 1: the systematic row, so the encoded
     # page is the message itself) defining Mask ID 3 and carrying a Clock Subset
-    # block — the one content block the Annex D examples do not exercise.
+    # block — the one content block the two examples do not exercise.
     subset_bits = vcat(
         e6b_mt1_header_bits(; TOH = 30, mask = true, clock_subset = true, Mask_ID = 3),
         galileo_push_field!(Bool[], 1, 4),
@@ -908,12 +978,12 @@ end
     data = allocations.state.data
     @test data.message.message_id == 21
     @test !isnothing(data.orbit_corrections)
-    @test length(data.clock_corrections.corrections) == 53
-    @test length(data.code_biases.corrections) == 142
-    @test length(data.phase_biases.corrections) == 142
+    @test length(data.clock_corrections.corrections) == 55
+    @test length(data.code_biases.corrections) == 161
+    @test length(data.phase_biases.corrections) == 161
     @test data.clock_subset_corrections.corrections[1].SVID == 2
     @test data.clock_subset_corrections.corrections[1].δ_clock ≈ 400 * 0.0025 * 3
-    @test collect(keys(data.masks)) == [0, 3]
+    @test collect(keys(data.masks)) == [3, 4]
     @test is_sat_healthy(allocations.state)
 
     # `data` is a copy of `raw_data`, never the same containers.

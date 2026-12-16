@@ -68,7 +68,7 @@ include("test_data_download.jl")
     global OSNMA_TEST_DATA = include_test_data("osnma_test_vectors.jl")
     OSNMA_TEST_DATA && include("galileo_osnma.jl")
     include("galileo_e5a.jl")
-    # Galileo HAS reference vectors transcribed from the HAS SIS ICD annexes.
+    # Galileo HAS test vectors of this package's own design.
     include("has_test_vectors.jl")
     include("galileo_e6b.jl")
     # BeiDou B1I/B3I legacy NAV transmit-chain helpers, consumed by both tests.
