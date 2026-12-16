@@ -8,10 +8,11 @@
 #
 #  1. That the signal layer is right: the E5b-I signal is reported (not E1-B),
 #     its metadata comes out of GNSSSignals, and `is_sat_healthy` reads the *E5b*
-#     facet of word type 5 rather than the E1-B/C one. That health facet is the
-#     only decode-level difference between the two decoders.
+#     facet of word type 5 rather than the E1-B/C one. That health facet and
+#     E1-B's OSNMA data (`galileo_osnma.jl`) are the decode-level differences
+#     between the two decoders.
 #  2. That the shared core really is layout-compatible with an E5b page pair.
-#     The page parts differ from E1-B in fields this decoder never reads — a
+#     The page parts differ from E1-B in fields an E5b decoder never reads — a
 #     64-bit "Reserved 1" where E1-B has OSNMA(40) + SAR(22) + Spare(2), and an
 #     8-bit "Reserved 2" where E1-B has the SSP (Table 38) — so the tests below
 #     drive synthetic page pairs with random content in both, and pin down the

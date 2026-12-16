@@ -86,8 +86,8 @@ Healthy only if both the signal health status (`E1B_SHS`) and data validity stat
   - Signal health is `signal_ok`
   - Data validity is `navigation_data_valid`
 
-This is the only decode-level difference from the E5b decoder, which reports the E5b
-facet of the same word type.
+The E5b decoder reports the E5b facet of the same word type instead; besides it, the
+decoders differ only in the OSNMA data, which E1-B alone carries.
 
 !!! warning
 

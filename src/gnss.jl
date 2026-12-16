@@ -1030,6 +1030,7 @@ function decode!(
     num_bits_since_time_reference = state.num_bits_since_time_reference
     next = 1
     while next <= num_bits
+        first = next
         next, buffer, num_bits_since_time_reference = push_until_sync!(
             state,
             soft_bits,
@@ -1037,6 +1038,7 @@ function decode!(
             num_bits,
             num_bits_since_time_reference,
         )
+        count_symbols!(state, next - first)
         isnothing(buffer) && break
         state = with_num_bits_since_time_reference(state, num_bits_since_time_reference)
         state, resolved_buffer = complement_buffer_if_necessary(state, buffer)
@@ -1081,6 +1083,11 @@ function push_until_sync!(
     end
     return (last + 1, nothing, num_bits_since_time_reference)
 end
+
+# Count `num_symbols` symbols pushed onto the soft buffer, once per batch rather than per
+# symbol so the push loop stays a tight loop. A no-op unless a signal dates its words by
+# the symbols received.
+count_symbols!(state::GNSSDecoderState, num_symbols::Int) = state
 
 # Split on the counter being set so each rebuild has a concretely typed keyword (a `Union`
 # keyword value takes the allocating path on Julia 1.10).

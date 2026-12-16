@@ -25,6 +25,7 @@ function to_soft_symbols(bits::T, num_bits::Int) where {T<:Unsigned}
 end
 
 include("allocation_utils.jl")
+include("test_data_download.jl")
 
 @testset "GNSSDecoder.jl" begin
     @testset "Aqua" begin
@@ -61,6 +62,11 @@ include("allocation_utils.jl")
     include("galileo_test_utils.jl")
     include("galileo_e1b.jl")
     include("galileo_e5b.jl")
+    # Galileo OSNMA reference data from the OSNMA Receiver Guidelines (their test vectors
+    # are downloaded on first use), and the subframe and OSNMA records decoded from them
+    # (uses the E5b page helpers), skipped without them.
+    global OSNMA_TEST_DATA = include_test_data("osnma_test_vectors.jl")
+    OSNMA_TEST_DATA && include("galileo_osnma.jl")
     include("galileo_e5a.jl")
     # Galileo HAS reference vectors transcribed from the HAS SIS ICD annexes.
     include("has_test_vectors.jl")

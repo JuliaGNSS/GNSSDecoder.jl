@@ -6,19 +6,20 @@
 # 10-bit page sync `0101100000`, K=7 NSC FEC over the same 30×8 interleaver, even/odd
 # pairing into 128-bit words and CRC-24Q over the 196 protected bits.
 #
-# Page-part layouts differ only in fields this decoder never reads (Table 38): E1-B's
-# odd part carries OSNMA(40) + SAR(22) + Spare(2) and ends in the 8-bit SSP, E5b-I has
-# "Reserved 1" (64) and "Reserved 2" (8). The CRC-protected prefix (82 bits) and CRC
-# (odd-part bits 83-106) are identical, and the trailing 8 bits are not protected. The
-# shared I/NAV core in `galileo/inav.jl` is therefore reused whole, as `gps/l2c.jl`
-# reuses the GPS CNAV core.
+# Page-part layouts differ only past the odd part's 16 data bits (Table 38): E1-B's odd
+# part carries OSNMA(40) + SAR(22) + Spare(2) and ends in the 8-bit SSP, E5b-I has
+# "Reserved 1" (64) and "Reserved 2" (8). Of these only E1-B's OSNMA field is read, so an
+# E5b decoder publishes subframe words but no OSNMA data. The CRC-protected prefix (82
+# bits) and CRC (odd-part bits 83-106) are identical, and the trailing 8 bits are not
+# protected. The shared I/NAV core in `galileo/inav.jl` is therefore reused whole, as
+# `gps/l2c.jl` reuses the GPS CNAV core.
 #
 # Sequencing consequence: word types 16 (Reduced CED) and 17-20 (FEC2 RS CED) are E1-B
 # only (Table 40), so `state.data.reduced_ced` stays empty on E5b. Word types 1-6 and
 # 7-10 (almanac chain, offset half a constellation from E1-B's, Table 41) all appear.
 #
-# The only decode-level difference from E1-B is the facet of word type 5 that
-# `is_sat_healthy` reports.
+# The decode-level differences from E1-B are the facet of word type 5 that
+# `is_sat_healthy` reports and the OSNMA field.
 
 """
     GalileoE5bConstants
@@ -100,8 +101,9 @@ Healthy only if both the E5b signal health status (`E5b_SHS`) and data validity 
   - Signal health is `signal_ok`
   - Data validity is `navigation_data_valid`
 
-This is the only decode-level difference from the E1-B decoder, which reports the
-E1-B/C facet of the same word type; word type 5 carries both facets.
+The E1-B decoder reports the E1-B/C facet of the same word type instead (word type 5
+carries both facets); besides it, the decoders differ only in the OSNMA data, which E1-B
+alone carries.
 
 !!! warning
 
