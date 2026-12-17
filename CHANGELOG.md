@@ -1,5 +1,12 @@
 # Changelog
 
+# [6.1.0](https://github.com/JuliaGNSS/GNSSDecoder.jl/compare/v6.0.0...v6.1.0) (2026-12-17)
+
+
+### Features
+
+* decode the Galileo OSNMA data and the words of each I/NAV subframe ([2e539f5](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/2e539f5514f11010cc9832d147d966f6156e301e))
+
 # [6.0.0](https://github.com/JuliaGNSS/GNSSDecoder.jl/compare/v5.0.4...v6.0.0) (2026-11-29)
 
 
