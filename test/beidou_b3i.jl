@@ -99,7 +99,11 @@
                 cycle(36)...,
                 cycle(54)...,
             )
-            allocations = decode_allocations(() -> BeiDouB3IDecoderState(25), symbols)
+            allocations = decode_allocations(
+                () -> BeiDouB3IDecoderState(25),
+                symbols;
+                reset! = restart_decoder_state!,
+            )
             @test allocations.fresh == 0 skip = !CHECK_ALLOCATIONS
             @test allocations.warm == 0 skip = !CHECK_ALLOCATIONS
             @test allocations.reset == 0 skip = !CHECK_ALLOCATIONS

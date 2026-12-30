@@ -1316,8 +1316,11 @@ end
 # GPS L1 C/A, guards against BCH(15,11,1) mis-corrections (one error per 15-bit block
 # is corrected; two are silently mis-corrected).
 
+# `WN` is a 13-bit field (BDS-SIS-ICD-B1I-3.0 §5.2.4.4).
+const DNAV_WN_MODULUS = 8192
+
 function dnav_compare_data(data::BeiDouDNAVData, new_data::BeiDouDNAVData)
-    data.WN == new_data.WN &&
+    is_week_consistent(data, new_data, DNAV_WN_MODULUS) &&
         data.t_oc == new_data.t_oc &&
         data.a_0 == new_data.a_0 &&
         data.a_1 == new_data.a_1 &&

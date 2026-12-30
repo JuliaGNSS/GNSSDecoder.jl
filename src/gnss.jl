@@ -621,6 +621,26 @@ function stamped_week(
     return Int(WN) + (time_of_week < time_of_week_at_last_WN)
 end
 
+# Whether `new_data`'s week follows from that of `old_data`, received less than a week
+# earlier: the same week, or the next one if the time of week has wrapped in between.
+# `modulus` is that of the broadcast `WN`. For the repetition voting of the GPS LNAV and
+# BeiDou D1/D2 decoders, where `WN` guards against bit errors but changes during a
+# repetition at a week crossover.
+function is_week_consistent(
+    old_data::AbstractGNSSData,
+    new_data::AbstractGNSSData,
+    modulus::Int,
+)
+    new_week = stamped_week(new_data)
+    expected_week = stamped_week(
+        stamped_week(old_data),
+        get_broadcast_time_of_week(old_data),
+        get_broadcast_time_of_week(new_data),
+    )
+    (new_week === nothing || expected_week === nothing) && return new_week === expected_week
+    return mod(new_week - expected_week, modulus) == 0
+end
+
 """
     resolve_reference_week(WN_0, WN, modulus) -> Union{Nothing,Int}
 

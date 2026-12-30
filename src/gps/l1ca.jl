@@ -1424,11 +1424,7 @@ end
 
 function compare_data(data::GPSLNAVData, new_data::GPSLNAVData)
     data.IODC == new_data.IODC && # IODE_subframe2 and IODE_subframe3 is already checked for in validate_data
-        (
-            data.TOW == new_data.TOW ||
-            (data.TOW > new_data.TOW && data.WN < new_data.WN) ||
-            (data.TOW < new_data.TOW && data.WN >= new_data.WN)
-        ) &&
+        is_week_consistent(data, new_data, LNAV_WN_MODULUS) &&
         data.T_GD == new_data.T_GD &&
         data.t_oc == new_data.t_oc &&
         data.a_f0 == new_data.a_f0 &&

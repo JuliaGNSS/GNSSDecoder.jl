@@ -690,7 +690,11 @@ using GNSSDecoder: BeiDouDNAVAlmanac
                 d2_cycle_subframes(D2_CYCLE_SPAN)...,
                 d2_cycle_subframes(2 * D2_CYCLE_SPAN)...,
             )
-            allocations = decode_allocations(() -> BeiDouB1IDecoderState(4), symbols)
+            allocations = decode_allocations(
+                () -> BeiDouB1IDecoderState(4),
+                symbols;
+                reset! = restart_decoder_state!,
+            )
             @test allocations.fresh == 0 skip = !CHECK_ALLOCATIONS
             @test allocations.warm == 0 skip = !CHECK_ALLOCATIONS
             @test allocations.reset == 0 skip = !CHECK_ALLOCATIONS
@@ -751,7 +755,8 @@ using GNSSDecoder: BeiDouDNAVAlmanac
         @test state.data == BeiDouDNAVData()
         @test isnothing(state.num_bits_since_time_reference)
         @test isempty(state.cache.d2_pages)
-        # And decoding resumes cleanly after the reset.
+        # And decoding resumes cleanly with the cycle that follows.
+        symbols = dnav_test_soft_symbols(d1_cycle(2 * D1_CYCLE_SPAN)...)
         state = decode!(state, symbols, length(symbols))
         @test has_positioning_data(state)
         @test state.data.WN == 810
@@ -886,7 +891,11 @@ using GNSSDecoder: BeiDouDNAVAlmanac
             segment(d1_sf1, 264)...,
             fundamental(d1_sf1, 330)...,
         )
-        allocations = decode_allocations(() -> BeiDouB1IDecoderState(20), symbols)
+        allocations = decode_allocations(
+            () -> BeiDouB1IDecoderState(20),
+            symbols;
+            reset! = restart_decoder_state!,
+        )
         @test allocations.fresh == 0 skip = !CHECK_ALLOCATIONS
         @test allocations.warm == 0 skip = !CHECK_ALLOCATIONS
         @test allocations.reset == 0 skip = !CHECK_ALLOCATIONS

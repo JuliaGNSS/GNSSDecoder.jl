@@ -318,7 +318,7 @@ const CROSSOVER_B2B = CrossoverSignal(
     # complete the data. Where the last message before the crossover carries `WN` on GPS,
     # its time of week is already in the week after that `WN`.
     cases = [
-        (CROSSOVER_LNAV, [2, 3, 1], [2, 3, 4, 5], repeat([1, 2, 3, 4, 5], 8)),
+        (CROSSOVER_LNAV, [2, 3, 1], [2, 3, 4, 5], [1, 2, 3, 4, 5]),
         (CROSSOVER_L5I, [11, 30, 10], [30, 11, 35], [10, 11, 30, 10]),
         (CROSSOVER_L5I, [10, 11, 30, 35], [30, 11], [10, 11, 30]),
         (CROSSOVER_L2C, [11, 30, 10], [30, 11, 35], [10, 11, 30, 10]),
@@ -327,11 +327,10 @@ const CROSSOVER_B2B = CrossoverSignal(
         (CROSSOVER_CNAV2, [:sent, :lost], [:lost, :lost], [:sent, :lost]),
         (CROSSOVER_E5B, [1, 2, 3, 4, 5, 6], [6, 1, 6], [5, 6, 5]),
         (CROSSOVER_E5A, [1, 2, 3, 4, 1], [4, 4], [1, 4, 2, 3]),
-        # D1 publishes a dataset once it has been repeated with the same `WN`.
-        (CROSSOVER_D1, [1, 2, 3, 1, 2, 3], [2, 3, 4, 5], repeat([1, 2, 3, 4, 5], 6)),
-        # Page 1 of the second cycle is sent before the crossover, page 10 after it. Every
-        # page after a complete set votes for it, so the new `WN` takes 12 cycles to win.
-        (CROSSOVER_D2, [1:10; 1:4], 5:10, repeat(1:10, 12)),
+        # D1 and D2 publish a dataset once it has been repeated.
+        (CROSSOVER_D1, [1, 2, 3, 1, 2, 3], [2, 3, 4, 5], [1, 2, 3, 4, 5]),
+        # Page 1 of the second cycle is sent before the crossover, page 10 after it.
+        (CROSSOVER_D2, [1:10; 1:4], 5:10, 1:10),
         (CROSSOVER_B1C, [:sent, :sent], [:lost, :lost], [:sent, :sent]),
         (CROSSOVER_B2A, [10, 11, 30], [30, 30], [10, 11, 30]),
         (CROSSOVER_B2B, [10, 30, 40], [40, 10], [30, 10, 40]),
@@ -360,10 +359,72 @@ const CROSSOVER_B2B = CrossoverSignal(
         @test all(==(CROSSOVER_WEEK), first.(weeks))
     end
 
+    @testset "repetition voting, $(signal.name)" for (signal, kinds, first_published) in (
+        (CROSSOVER_LNAV, repeat(1:5, 8), 3),
+        (CROSSOVER_D1, repeat(1:5, 8), 8),
+        (CROSSOVER_D2, repeat(1:10, 6), 20),
+    )
+        # Wherever the crossover falls, also once the old `WN` has collected all its votes,
+        # every message from the first publication on is published: the new `WN` is not a
+        # dataset that has to outvote the old one. Only D1's subframe 2 never is, as it
+        # opens a new `t_oe` that subframe 3 completes.
+        message_count = length(kinds)
+        for week in (CROSSOVER_WEEK, 8191), before = 1:(message_count-1)
+            t_0 = (week + 1) * CROSSOVER_WEEK_SECONDS - before * signal.seconds
+            state = signal.make_state()
+            published = Bool[]
+            messages = [(k, t_0 + (i - 1) * signal.seconds) for (i, k) in enumerate(kinds)]
+            symbols = signal.symbols([messages; (1, t_0 + message_count * signal.seconds)])
+            unit = length(symbols) ÷ (message_count + 1)
+            # The time of week stamps the start of the message, on LNAV that of the next.
+            stamp_delay = signal === CROSSOVER_LNAV ? signal.seconds : 0
+            first_symbol = 1
+            for (i, (_, t)) in enumerate(messages)
+                last_symbol = i * unit + state.constants.preamble_length
+                state = decode!(state, symbols[first_symbol:last_symbol])
+                first_symbol = last_symbol + 1
+                push!(
+                    published,
+                    get_broadcast_time_of_week(state) == week_and_time(t + stamp_delay)[2],
+                )
+            end
+            @test published == [
+                i >= first_published && !(signal === CROSSOVER_D1 && kind == 2) for
+                (i, kind) in enumerate(kinds)
+            ]
+            @test only(state.cache.old_data).vote == 20
+        end
+    end
+
+    @testset "repetition voting still weighs the week" begin
+        lnav(WN, stamp, TOW) =
+            GPSLNAVData(; IODC = 1, WN, time_of_week_at_last_WN = stamp, TOW)
+        dnav(WN, stamp, SOW) = BeiDouDNAVData(; WN, time_of_week_at_last_WN = stamp, SOW)
+        for (make, agree, modulus) in (
+            (lnav, GNSSDecoder.compare_data, 1024),
+            (dnav, GNSSDecoder.dnav_compare_data, 8192),
+        )
+            old = make(300, 604_770, 604_790)
+            # Later in the week, past its end, and with the new `WN`.
+            @test agree(old, make(300, 604_770, 604_796))
+            @test agree(old, make(300, 604_770, 0))
+            @test agree(old, make(301, 0, 6))
+            # Weeks that do not follow from the old one.
+            @test !agree(old, make(299, 604_770, 604_796))
+            @test !agree(old, make(301, 604_770, 604_796))
+            @test !agree(old, make(302, 0, 6))
+            # The end of the broadcast count.
+            @test agree(make(modulus - 1, 604_770, 604_790), make(0, 0, 6))
+            @test !agree(make(modulus - 1, 604_770, 604_790), make(1, 0, 6))
+            # An earlier time of week is a week later, where `WN` must have changed.
+            @test !agree(old, make(300, 0, 6))
+        end
+    end
+
     @testset "GPS L1 C/A, 1023 to 0" begin
         # The rollover of 2019-04-07: the carry from 1023 is week 0 of the next cycle.
         t_0 = 2048 * CROSSOVER_WEEK_SECONDS - 3 * 6
-        kinds = [[2, 3, 1, 2, 3, 4, 5]; repeat([1, 2, 3, 4, 5], 8)]
+        kinds = [2, 3, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5]
         for approximate_year = 2015:2023
             _, weeks = decode_crossover(
                 CROSSOVER_LNAV,
@@ -386,11 +447,13 @@ const CROSSOVER_B2B = CrossoverSignal(
 
     @testset "an outage across the crossover: $(signal.name)" for (signal, before, after) in
                                                                   (
+        (CROSSOVER_LNAV, [1, 2, 3], [4, 5]),
         (CROSSOVER_L5I, [10, 11, 30], [30, 11]),
         (CROSSOVER_L2C, [10, 11, 30], [30, 11]),
         (CROSSOVER_E5B, [1, 2, 3, 4, 5], [6, 1, 6]),
         (CROSSOVER_E5A, [1, 2, 3, 4], [4, 4]),
         (CROSSOVER_D1, [1, 2, 3, 1, 2, 3], [4, 5]),
+        (CROSSOVER_D2, repeat(1:10, 2), [4, 5]),
         (CROSSOVER_B2A, [10, 11, 30], [30, 30]),
         (CROSSOVER_B2B, [10, 30, 40], [40, 10]),
     )
@@ -405,7 +468,8 @@ const CROSSOVER_B2B = CrossoverSignal(
         @test isnothing(get_broadcast_week(state; approximate_year = 2025))
         _, weeks = decode_crossover(signal, state, after, crossover + 6 * 86_400)
         @test !isempty(weeks)
-        @test all(==((CROSSOVER_WEEK + 1, CROSSOVER_WEEK)), weeks)
+        modulus = signal === CROSSOVER_LNAV ? 1024 : 8192
+        @test all(==((CROSSOVER_WEEK + 1, mod(CROSSOVER_WEEK, modulus))), weeks)
     end
 
     @testset "Galileo I/NAV subframe records after an outage" begin
@@ -495,7 +559,10 @@ const CROSSOVER_B2B = CrossoverSignal(
             # Decoding, with both the messages that carry `WN` and those that do not.
             messages = [(k, t_0 + (i - 1) * signal.seconds) for (i, k) in enumerate(kinds)]
             symbols = signal.symbols(messages)
-            decoding = decode_allocations(signal.make_state, symbols)
+            reset! =
+                signal in (CROSSOVER_D1, CROSSOVER_D2) ? restart_decoder_state! :
+                reset_decoder_state!
+            decoding = decode_allocations(signal.make_state, symbols; reset!)
             @test decoding.fresh == 0 skip = !CHECK_ALLOCATIONS
             @test decoding.warm == 0 skip = !CHECK_ALLOCATIONS
             @test decoding.reset == 0 skip = !CHECK_ALLOCATIONS
