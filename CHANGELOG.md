@@ -1,5 +1,13 @@
 # Changelog
 
+## [6.1.1](https://github.com/JuliaGNSS/GNSSDecoder.jl/compare/v6.1.0...v6.1.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* keep publishing data across a week crossover ([595e87e](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/595e87eb23c4721cd7dea83766896cf027051c2b))
+* return the week the broadcast time of week falls in ([085fe34](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/085fe343b34067afa3114ddb0d8730d6e80786d0))
+
 # [6.1.0](https://github.com/JuliaGNSS/GNSSDecoder.jl/compare/v6.0.0...v6.1.0) (2026-12-17)
 
 
