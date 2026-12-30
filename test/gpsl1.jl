@@ -256,6 +256,8 @@ end
         last_subframe_id = 3,
         integrity_status_flag = false,
         TOW = 43333 * 6,
+        # Subframe 1 starts 18 s before the end of subframe 3.
+        time_of_week_at_last_WN = 43330 * 6,
         alert_flag = false,
         anti_spoof_flag = false,
         # Rebased to preamble_length at every data promotion (see promote_data)

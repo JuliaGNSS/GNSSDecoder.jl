@@ -118,6 +118,7 @@ almanac and Reduced CED parameters (Galileo OS SIS ICD, Issue 2.2).
 # Galileo System Time (GST) Fields
 
   - `WN::Int64`: Week Number (0-4095)
+  - `time_of_week_at_last_WN::Int64`: The `TOW` broadcast with `WN` (word types 0 and 5; seconds)
   - `TOW::Int64`: Time of Week at message transmission (seconds, 0-604799)
 
 # Satellite Identification (Word Type 4)
@@ -246,6 +247,7 @@ Galileo OS SIS ICD, Issue 2.2, Tables 42-55, 67-87; Galileo OSNMA SIS ICD, Issue
 """
 Base.@kwdef struct GalileoINAVData <: AbstractGalileoEphemerisData
     WN::Union{Nothing,Int64} = nothing
+    time_of_week_at_last_WN::Union{Nothing,Int64} = nothing
     TOW::Union{Nothing,Int64} = nothing
 
     SVID::Union{Nothing,Int} = nothing
@@ -323,6 +325,7 @@ end
 @inline function GalileoINAVData(
     data::GalileoINAVData;
     WN = data.WN,
+    time_of_week_at_last_WN = data.time_of_week_at_last_WN,
     TOW = data.TOW,
     SVID = data.SVID,
     t_0e = data.t_0e,
@@ -385,6 +388,7 @@ end
 )
     GalileoINAVData(
         WN,
+        time_of_week_at_last_WN,
         TOW,
         SVID,
         t_0e,
@@ -613,7 +617,7 @@ end
 get_broadcast_time_of_week(data::GalileoINAVData) = data.TOW
 
 # I/NAV's week number is 12 bits from GST's 1999 origin, absolute until 2078.
-get_broadcast_week(data::GalileoINAVData; approximate_year::Integer) = data.WN
+get_broadcast_week(data::GalileoINAVData; approximate_year::Integer) = stamped_week(data)
 
 # I/NAV's clock is for the E1/E5b pair, so E1 and E5b ranges use BGD_E1_E5b. Its
 # BGD_E1_E5a is not used: an E5a range carries an F/NAV decoder.
@@ -658,8 +662,9 @@ with the subframe being collected, but keeps other decoded ephemeris and clock d
 
 !!! note
 
-    `WN` is intentionally not reset since it is broadcast less often than TOW. This may
-    cause brief errors if a week crossover occurs during an outage.
+    `WN` is intentionally not reset since it is broadcast less often than TOW. It is kept
+    with the time of week it belongs to, so only an outage of more than a week can leave a
+    wrong week number, until word type 5 or 0 is decoded again.
 
 # Arguments
 
@@ -686,8 +691,8 @@ state = decode!(state, new_bits, num_bits)
 function reset_decoder_state!(state::GNSSDecoderState{<:GalileoINAVData})
     # Keep `raw_data` except TOW so a receiver can use the satellite after reacquisition
     # without re-decoding everything. WN is kept (resetting it would delay recovery),
-    # which is wrong if a new week began during the outage, until the next word type 5
-    # or 0 broadcasts the new one; the subframe collector then dates its words afresh.
+    # which is wrong if the outage lasted more than a week, until the next word type 5 or
+    # 0 broadcasts the new one; the subframe collector then dates its words afresh.
     # The subframe being collected is dropped with the time it was dated by.
     empty!(state.cache.soft_buffer)
     clear!(state.cache.subframe_collector)
@@ -790,6 +795,7 @@ function decode_sync_unit(state::GNSSDecoderState{<:GalileoINAVData}, ::Bool)
                         raw_data = GalileoINAVData(
                             state.raw_data;
                             WN,
+                            time_of_week_at_last_WN = TOW,
                             TOW,
                             num_pages_since_last_TOW = 1,
                             num_bits_since_time_reference_at_last_TOW = TOW_anchor,
@@ -914,6 +920,7 @@ function decode_sync_unit(state::GNSSDecoderState{<:GalileoINAVData}, ::Bool)
                         E5b_DVS,
                         E1B_DVS,
                         WN,
+                        time_of_week_at_last_WN = TOW,
                         TOW,
                         num_pages_since_last_TOW = 1,
                         num_bits_since_time_reference_at_last_TOW = TOW_anchor,
@@ -1175,17 +1182,17 @@ function collect_word(
     collector = state.cache.subframe_collector
     num_symbols = state.cache.num_symbols[]
     counted_time = counted_word_time(collector, num_symbols)
-    WN = raw.WN
+    WN = stamped_week(raw)
     TOW = raw.TOW
     time = counted_time
     if broadcasts_TOW && WN !== nothing && TOW !== nothing
         time = WN * SECONDS_PER_WEEK + TOW
         if counted_time !== nothing
-            # Word type 6 broadcasts a time of week but no week number, so early in a week
-            # the week number can still be the previous week's: take the week the count
-            # points to. Word types 5 and 0 broadcast their own week number, which wins
-            # over the count: it corrects an anchor dated by a stale week number (a word
-            # type 6 decoded first after a reset that spanned a new week).
+            # Word type 6 broadcasts a time of week but no week number, and the last one is
+            # wrong if it is more than a week old: take the week the count points to. Word
+            # types 5 and 0 broadcast their own week number, which wins over the count: it
+            # corrects an anchor dated by a stale week number (a word type 6 decoded first
+            # after a reset that spanned more than a week).
             if word_type == 6
                 time +=
                     SECONDS_PER_WEEK * round(Int, (counted_time - time) / SECONDS_PER_WEEK)

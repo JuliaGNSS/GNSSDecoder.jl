@@ -22,6 +22,7 @@ end
 
     test_data = GNSSDecoder.GalileoINAVData(;
         WN = 1082,
+        time_of_week_at_last_WN = 259227,
         TOW = 259235,
         SVID = 21,
         t_0e = 259200,

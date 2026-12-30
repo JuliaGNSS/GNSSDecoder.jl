@@ -275,6 +275,8 @@ are `Union{Nothing,…}` until first decoded.
 # Ephemeris (message types 10 + 11, Table 20-I)
 
   - `WN::Int64`: Transmission week number, modulo-8192.
+  - `time_of_week_at_last_WN::Int64`: Time of week at the start of the message `WN` was
+    decoded from (seconds).
   - `t_op::Int64`: CEI data sequence propagation time of week (seconds). Not
     the same field as `t_op_D`, which *is* the DC Data Predict Time of Week.
   - `t_oe::Int64`: Ephemeris data reference time of week (seconds).
@@ -380,6 +382,7 @@ Base.@kwdef struct GPSCNAVData <: AbstractGPSCNAVData
     URA_NED2_index::Union{Nothing,Int64} = nothing
 
     WN::Union{Nothing,Int64} = nothing
+    time_of_week_at_last_WN::Union{Nothing,Int64} = nothing
     t_op::Union{Nothing,Int64} = nothing
     t_oe::Union{Nothing,Int64} = nothing
     ΔA::Union{Nothing,Float64} = nothing
@@ -488,6 +491,7 @@ const CNAV_LSF_WN_MODULUS = 8192
     URA_NED1_index = data.URA_NED1_index,
     URA_NED2_index = data.URA_NED2_index,
     WN = data.WN,
+    time_of_week_at_last_WN = data.time_of_week_at_last_WN,
     t_op = data.t_op,
     t_oe = data.t_oe,
     ΔA = data.ΔA,
@@ -571,6 +575,7 @@ const CNAV_LSF_WN_MODULUS = 8192
         URA_NED1_index,
         URA_NED2_index,
         WN,
+        time_of_week_at_last_WN,
         t_op,
         t_oe,
         ΔA,
@@ -771,7 +776,7 @@ end
 get_broadcast_time_of_week(data::GPSCNAVData) = data.TOW
 
 # CNAV's week number is 13 bits, absolute until 2137.
-get_broadcast_week(data::GPSCNAVData; approximate_year::Integer) = data.WN
+get_broadcast_week(data::GPSCNAVData; approximate_year::Integer) = stamped_week(data)
 
 # T_GD less the ranging signal's ISC. The L5 pilot has its own ISC_L5Q5; L2 CL shares
 # ISC_L2C with CM (IS-GPS-200N §30.3.3.3.1.1). Neither term is gated on CNAV (MT30)
@@ -815,7 +820,9 @@ Reset a GPS CNAV decoder state after a signal loss or reacquisition.
 
 Clears the soft-bit buffer and time-of-week (TOW) but keeps the remaining decoded
 ephemeris and clock data in `raw_data`, so a `GNSSReceiver` can re-use the satellite
-after reacquisition. Same semantics as GPS L1 C/A and Galileo E1B.
+after reacquisition. Same semantics as GPS L1 C/A and Galileo E1B, also for the week
+number: after an outage of more than a week it can be wrong until message type 10 is
+decoded again.
 
 # Arguments
 
@@ -1069,6 +1076,10 @@ end
 
 # ---- Message pipeline -------------------------------------------------------
 
+# Duration of one message: 6 s on L5I (100 sps), 12 s on L2C (50 sps).
+cnav_message_seconds(state::GNSSDecoderState{<:GPSCNAVData}) =
+    CNAV_MESSAGE_SYMBOLS ÷ Int(get_bit_rate(state) / Hz)
+
 """
     decode_sync_unit(state::GNSSDecoderState{<:GPSCNAVData}, sync::GPSCNAVSync)
 
@@ -1091,7 +1102,7 @@ function decode_sync_unit(state::GNSSDecoderState{<:GPSCNAVData}, sync::GPSCNAVS
     storage = state.cache.storage.raw
 
     raw = if message_id == 10
-        parse_mt10(raw, word)
+        parse_mt10(raw, word, cnav_message_seconds(state))
     elseif message_id == 11
         parse_mt11(raw, word)
     elseif message_id == 12
@@ -1134,12 +1145,18 @@ end
 
 """
 Message type 10 — ephemeris 1 + health (IS-GPS-705J Fig 20-1, Table 20-I).
+
+`WN` counts the week this message starts in (IS-GPS-705J §20.3.3.1.1.1: the week at the
+start of the data set's transmission, and data sets cut over at the start of a week,
+§20.3.4.4), `message_seconds` before the `TOW` of the next one.
 """
-function parse_mt10(raw::GPSCNAVData, word::UInt320)
+function parse_mt10(raw::GPSCNAVData, word::UInt320, message_seconds::Int)
     word_length = CNAV_MESSAGE_BITS
+    TOW = something(raw.TOW)
     GPSCNAVData(
         raw;
         WN = Int64(get_bits(word, word_length, 39, 13)),
+        time_of_week_at_last_WN = mod(TOW - message_seconds, SECONDS_PER_WEEK),
         l1_health = get_bit(word, word_length, 52),
         l2_health = get_bit(word, word_length, 53),
         l5_health = get_bit(word, word_length, 54),

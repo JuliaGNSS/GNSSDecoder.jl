@@ -305,7 +305,7 @@ function beidou_bgto_offset(state::GNSSDecoderState, target::TimeSystem)
         A_2BGTO,
         t_0BGTO,
         WN_0BGTO,
-        data.WN,
+        stamped_week(data),
         BEIDOU_BGTO_WN_MODULUS,
     )
 end

@@ -132,6 +132,7 @@ vote is needed before promotion.
 # Message type 30 — clock, group delay, ionosphere, UTC, EOP, accuracy, health
 
   - `WN::Int64`: BDT week number at the current frame's epoch (Table 7-2).
+  - `time_of_week_at_last_WN::Int64`: `SOW` of the frame `WN` was decoded from (s).
   - `t_oc::Int64`: Clock correction reference time (s, LSB 300).
   - `a_0::Float64`: Clock bias (s). `a_1::Float64`: drift (s/s). `a_2::Float64`: drift rate (s/s²). (Table 7-3.)
   - `T_GDB2bI::Float64`: Group delay differential of the B2b_I signal relative to B3I (s, Table 7-4). Required, not optional: `a_0` is referenced to B3I (§7.5.1), so a B2b_I receiver must add this to reach its own component. It arrives in the same MT30 as the clock, so `has_positioning_data` gates on it at no cost in time to first fix.
@@ -193,6 +194,7 @@ Base.@kwdef struct BeiDouCNAV3Data <: AbstractBeiDouCNAVData
 
     # Message type 30: clock + TGD + ionosphere + UTC + EOP + SISAI + health
     WN::Union{Nothing,Int64} = nothing
+    time_of_week_at_last_WN::Union{Nothing,Int64} = nothing
     t_oc::Union{Nothing,Int64} = nothing
     a_0::Union{Nothing,Float64} = nothing
     a_1::Union{Nothing,Float64} = nothing
@@ -281,6 +283,7 @@ preallocated_data(::Type{BeiDouCNAV3Data}) = BeiDouCNAV3Data(;
     AIF_I = data.AIF_I,
     SISMAI = data.SISMAI,
     WN = data.WN,
+    time_of_week_at_last_WN = data.time_of_week_at_last_WN,
     t_oc = data.t_oc,
     a_0 = data.a_0,
     a_1 = data.a_1,
@@ -355,6 +358,7 @@ preallocated_data(::Type{BeiDouCNAV3Data}) = BeiDouCNAV3Data(;
         AIF_I,
         SISMAI,
         WN,
+        time_of_week_at_last_WN,
         t_oc,
         a_0,
         a_1,
@@ -644,6 +648,7 @@ function parse_b2b_mt30(raw::BeiDouCNAV3Data, word::UInt512)
     BeiDouCNAV3Data(
         raw;
         WN = Int64(get_bits(word, word_length, 27, 13)),
+        time_of_week_at_last_WN = something(raw.SOW),
         # bits 40-43 reserved. Clock correction (bits 44-112, Figure 6-8):
         beidou_clock_block(word, word_length, 44)...,
         T_GDB2bI = get_twos_complement_num(word, word_length, 113, 12) * 2.0^-34,
@@ -750,7 +755,7 @@ end
 get_broadcast_time_of_week(data::BeiDouCNAV3Data) = data.SOW
 
 # B-CNAV3's week number is 13 bits from BDT's 2006 origin, absolute until 2163.
-get_broadcast_week(data::BeiDouCNAV3Data; approximate_year::Integer) = data.WN
+get_broadcast_week(data::BeiDouCNAV3Data; approximate_year::Integer) = stamped_week(data)
 
 # B-CNAV3 carries only its own: B2b-I has no pilot and no sibling ISC.
 function get_group_delay(state::GNSSDecoderState{<:BeiDouCNAV3Data}, ::BeiDouB2bI)

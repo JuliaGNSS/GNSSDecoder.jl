@@ -191,6 +191,8 @@ fields are `Union{Nothing,…}` until first decoded.
     subframe 1. Seconds of week at that epoch = `HOW·3600 + SOH·18`.
   - `HOW::Int64`: Hours of week (0..167, subframe 2).
   - `WN::Int64`: BDT week number (0..8191, subframe 2).
+  - `time_of_week_at_last_WN::Int64`: Seconds of week at the leading edge of the frame
+    `WN` was decoded from.
 
 # Issue of data (ICD §7.4)
 
@@ -302,6 +304,7 @@ Base.@kwdef struct BeiDouCNAV1Data <: AbstractBeiDouCNAVData
     SOH::Union{Nothing,Int} = nothing
     HOW::Union{Nothing,Int64} = nothing
     WN::Union{Nothing,Int64} = nothing
+    time_of_week_at_last_WN::Union{Nothing,Int64} = nothing
 
     IODC::Union{Nothing,Int64} = nothing
     IODE::Union{Nothing,Int64} = nothing
@@ -388,6 +391,7 @@ end
     SOH = data.SOH,
     HOW = data.HOW,
     WN = data.WN,
+    time_of_week_at_last_WN = data.time_of_week_at_last_WN,
     IODC = data.IODC,
     IODE = data.IODE,
     t_oe = data.t_oe,
@@ -460,6 +464,7 @@ end
         SOH,
         HOW,
         WN,
+        time_of_week_at_last_WN,
         IODC,
         IODE,
         t_oe,
@@ -651,11 +656,13 @@ stamps the next frame instead.
 """
 function get_broadcast_time_of_week(data::BeiDouCNAV1Data)
     (isnothing(data.HOW) || isnothing(data.SOH)) && return nothing
-    return Int(data.HOW) * 3600 + Int(data.SOH) * B1C_SOH_SECONDS
+    return cnav1_time_of_week(Int(data.HOW), Int(data.SOH))
 end
 
+cnav1_time_of_week(HOW::Int, SOH::Int) = HOW * 3600 + SOH * B1C_SOH_SECONDS
+
 # B-CNAV1's week number is 13 bits from BDT's 2006 origin, absolute until 2163.
-get_broadcast_week(data::BeiDouCNAV1Data; approximate_year::Integer) = data.WN
+get_broadcast_week(data::BeiDouCNAV1Data; approximate_year::Integer) = stamped_week(data)
 
 # B-CNAV1: the B1C pilot's group delay, plus the data component's ISC (both in subframe
 # 2). `T_GDB2ap` is unused: a B2a range carries a B2a decoder.
@@ -694,7 +701,7 @@ function inter_system_time_offset_parameters(
             bgto.A_2BGTO,
             bgto.t_0BGTO,
             bgto.WN_0BGTO,
-            state.data.WN,
+            stamped_week(state.data),
             BEIDOU_BGTO_WN_MODULUS,
         )
     end
@@ -790,8 +797,8 @@ Reset the BeiDou B1C decoder state after a signal loss or reacquisition.
 
 Clears the sync state (soft-bit buffer, SOH and HOW) and validated data, keeping the
 other ephemeris/clock fields in `raw_data` so the satellite can be reused without
-re-decoding subframe 2; HOW is re-learned from the next decoded subframe 2. Mirrors GPS
-L1C-D.
+re-decoding subframe 2; HOW is re-learned from the next decoded subframe 2, which brings a
+new WN too, so the week number is never out of date afterwards. Mirrors GPS L1C-D.
 
 # Arguments
 
@@ -936,9 +943,8 @@ function decode_sync_unit(state::GNSSDecoderState{<:BeiDouCNAV1Data}, sync::B1CS
     # `SOH` advances with every locked frame but `HOW` only refreshes when a subframe 2
     # clears LDPC+CRC, so carry the hour across the SOH wrap; otherwise the one frame in
     # 200 that straddles an hour boundary with a noisy subframe 2 promotes a time of week
-    # exactly 3600 s low. A decoded subframe 2 overwrites this. The week crossover (HOW
-    # 167 → 0 with `WN` awaiting its subframe 2) has the same one-frame ambiguity as every
-    # WN-carrying signal.
+    # exactly 3600 s low. A decoded subframe 2 overwrites this. At the week crossover (HOW
+    # 167 → 0) `WN` awaits its subframe 2 and `stamped_week` carries it.
     HOW = state.raw_data.HOW
     if !isnothing(prev_soh) && sync.SOH == 0 && !isnothing(HOW)
         HOW = (HOW + 1) % B1C_HOW_RANGE
@@ -1037,9 +1043,11 @@ function decode_b1c_subframe2(state::GNSSDecoderState{<:BeiDouCNAV1Data}, sf2_sy
     ISC_B1Cd = get_twos_complement_num(word, word_length, 546, 12) * 2.0^-34
     T_GDB1Cp = get_twos_complement_num(word, word_length, 558, 12) * 2.0^-34
 
+    # `WN`, `HOW` and the frame's `SOH` all stamp the leading edge of this frame (§7.3).
     raw = BeiDouCNAV1Data(
         state.raw_data;
         WN,
+        time_of_week_at_last_WN = cnav1_time_of_week(HOW, something(state.raw_data.SOH)),
         HOW,
         IODC,
         IODE,

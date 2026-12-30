@@ -527,9 +527,9 @@ channel-symbol count at the decoder's symbol rate. `nothing` when the stamp or i
 anchor is unavailable, including on Galileo E6-B.
 
 Deliberately not reduced modulo one week: it can exceed 604800 when symbols arrive past a
-week boundary before a new stamp is validated. Keep it paired with the broadcast week;
-wrapping it alone would lose the week carry. Like the broadcast week, it may inherit a
-temporarily lagging week field.
+week boundary before a new stamp is validated. Keep it paired with
+[`get_broadcast_week`](@ref), the week of the stamp it counts from; wrapping it alone
+would lose the week carry.
 
 This is the uncorrected satellite time. A ranging consumer adds the residual code/carrier
 phase and applies satellite clock and group-delay corrections. Vector tracking may adjust
@@ -547,13 +547,24 @@ end
     get_broadcast_week(state::GNSSDecoderState; approximate_year::Integer) -> Union{Nothing,Int}
     get_broadcast_week(data::AbstractGNSSData; approximate_year::Integer) -> Union{Nothing,Int}
 
-Absolute week number of the decoder's validated navigation data, counted from the origin
-of its own time system, or `nothing` before a week number has been decoded.
+Absolute number of the week [`get_broadcast_time_of_week`](@ref) falls in, counted from the
+origin of the decoder's own time system, or `nothing` before a week number has been
+decoded.
 
-It is the week the message broadcasts, not the current one: it can lag across a week
-crossover, by a subframe, until the message carrying `WN` is decoded again (see the
-signals' `reset_decoder_state!` notes). GNSSSignals' `get_week_start_epoch` answers for a
-decoder state, so the broadcast week and time of week date an instant on TAI:
+It can be one more than the broadcast week number `data.WN`. The time of week updates with
+every message but `WN` only with the messages that carry it, and on GPS the time of week
+is the start of the *next* message, so the last message of a week pairs the old `WN` with
+time 0. The decoder keeps the time of week each `WN` belongs to: a time of week before it
+is in the following week.
+
+!!! note
+
+    Whole weeks without a decoded `WN` leave no trace in the time of week. If `WN` was
+    last decoded more than a week ago, as after a [`reset_decoder_state!`](@ref) that
+    followed such an outage, the week can be wrong until `WN` is decoded again.
+
+GNSSSignals' `get_week_start_epoch` answers for a decoder state, so the broadcast week and
+time of week date an instant on TAI:
 
 ```julia
 week = get_broadcast_week(state; approximate_year = 2026)
@@ -593,6 +604,22 @@ get_broadcast_week(state::GNSSDecoderState; approximate_year::Integer) =
 # Every signal states its own `get_broadcast_week(data; approximate_year)` beside its
 # `get_broadcast_time_of_week`. There is no fallback reading `data.WN`: a future signal with
 # a truncated week number must resolve it, not silently inherit the truncated value.
+
+# The week `get_broadcast_time_of_week(data)` falls in, on the count of the broadcast `WN`
+# (GPS LNAV's is modulo 1024, and 1024 here is week 0 of the next cycle), or `nothing`
+# without a `WN`. `WN` belongs to the instant `time_of_week_at_last_WN`, so an earlier time
+# of week is in the following week. Without that instant or a time of week it is `WN`.
+stamped_week(data::AbstractGNSSData) =
+    stamped_week(data.WN, data.time_of_week_at_last_WN, get_broadcast_time_of_week(data))
+function stamped_week(
+    WN::Union{Nothing,Integer},
+    time_of_week_at_last_WN::Union{Nothing,Integer},
+    time_of_week::Union{Nothing,Integer},
+)
+    WN === nothing && return nothing
+    (time_of_week_at_last_WN === nothing || time_of_week === nothing) && return Int(WN)
+    return Int(WN) + (time_of_week < time_of_week_at_last_WN)
+end
 
 """
     resolve_reference_week(WN_0, WN, modulus) -> Union{Nothing,Int}

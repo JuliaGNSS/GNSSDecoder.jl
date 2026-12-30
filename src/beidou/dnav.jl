@@ -274,6 +274,8 @@ coefficients, `a_0` arrives on page 3 and `a_1`/`a_2`/`AODE` on pages 3-4
     (§5.2.4.5, Table 5-4). Not converted to metres (see `GPSLNAVData.URA_index`);
     index 15 is "no accuracy prediction".
   - `WN::Int64`: BDT week number (0-8191, weeks since 2006-01-01, §5.2.4.4)
+  - `time_of_week_at_last_WN::Int64`: `SOW` of the subframe `WN` was decoded from (s; page 1
+    on D2)
   - `t_oc::Int64`: Clock correction reference time (s, scale 2³)
   - `a_0::Float64`: Clock bias (s, scale 2⁻³³)
   - `a_1::Float64`: Clock rate (s/s, scale 2⁻⁵⁰)
@@ -348,6 +350,7 @@ Base.@kwdef struct BeiDouDNAVData <: AbstractBeiDouData
     AODC::Union{Nothing,Int64} = nothing
     URAI::Union{Nothing,Int64} = nothing
     WN::Union{Nothing,Int64} = nothing
+    time_of_week_at_last_WN::Union{Nothing,Int64} = nothing
     t_oc::Union{Nothing,Int64} = nothing
     a_0::Union{Nothing,Float64} = nothing
     a_1::Union{Nothing,Float64} = nothing
@@ -419,6 +422,7 @@ const DNAV_LSF_WN_MODULUS = 256
     AODC = data.AODC,
     URAI = data.URAI,
     WN = data.WN,
+    time_of_week_at_last_WN = data.time_of_week_at_last_WN,
     t_oc = data.t_oc,
     a_0 = data.a_0,
     a_1 = data.a_1,
@@ -478,6 +482,7 @@ const DNAV_LSF_WN_MODULUS = 256
         AODC,
         URAI,
         WN,
+        time_of_week_at_last_WN,
         t_oc,
         a_0,
         a_1,
@@ -740,7 +745,7 @@ get_orbit_class(state::GNSSDecoderState{<:BeiDouDNAVData}) =
 get_broadcast_time_of_week(data::BeiDouDNAVData) = data.SOW
 
 # D1/D2's week number is 13 bits from BDT's 2006 origin, absolute until 2163.
-get_broadcast_week(data::BeiDouDNAVData; approximate_year::Integer) = data.WN
+get_broadcast_week(data::BeiDouDNAVData; approximate_year::Integer) = stamped_week(data)
 
 # D1/D2 states its clock for B3I (no group delay needed); B1I uses T_GD1. T_GD2 is for
 # BDS-2's B2I, which this package does not decode.
@@ -786,7 +791,7 @@ function inter_system_time_offset_parameters(
         0.0,
         nothing,  # t_0: D1/D2 broadcasts no reference epoch
         nothing,  # WN_0
-        data.WN,
+        stamped_week(data),
         BEIDOU_BGTO_WN_MODULUS,
     )
 end
@@ -894,6 +899,7 @@ function decode_d1_subframe1(state::GNSSDecoderState{<:BeiDouDNAVData}, content)
         AODC = Int64(dnav_bits(content, 44, 5)),
         URAI,
         WN = Int64(dnav_bits(content, 61, 13)),
+        time_of_week_at_last_WN = something(state.raw_data.SOW),
         t_oc = Int64(dnav_bits(content, 74, 17)) << 3,
         T_GD1 = dnav_signed(content, 99, 10) * 1.0e-10,   # 0.1 ns → s
         T_GD2 = dnav_signed(content, 109, 10) * 1.0e-10,  # 0.1 ns → s
@@ -1181,6 +1187,8 @@ function parse_d2_pages(state::GNSSDecoderState{<:BeiDouDNAVData}, pages)
         AODC = Int64(dnav_bits(c(1), 48, 5)),
         URAI,
         WN = Int64(dnav_bits(c(1), 65, 13)),
+        # Page 1's own SOW: page 10, which completes the set, comes 27 s later.
+        time_of_week_at_last_WN = pages[1].sow,
         t_oc = Int64(dnav_bits(c(1), 78, 17)) << 3,
         T_GD1 = dnav_signed(c(1), 103, 10) * 1.0e-10,
         T_GD2 = dnav_signed(c(1), 121, 10) * 1.0e-10,
@@ -1454,9 +1462,9 @@ outages.
 
 !!! note
 
-    As in the GPS L1 C/A reset, `WN` is intentionally not cleared. It is broadcast only in
-    subframe 1 (D1) / page 1 (D2), so a week crossover during the outage yields a briefly
-    stale week number.
+    As in the GPS L1 C/A reset, `WN` is intentionally not cleared, as it is broadcast only
+    in subframe 1 (D1) / page 1 (D2), but kept with the time of week it belongs to: only
+    an outage of more than a week can leave a wrong week number, until it is decoded again.
 """
 function reset_decoder_state!(state::GNSSDecoderState{<:BeiDouDNAVData})
     # Both are emptied in place.

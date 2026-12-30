@@ -78,6 +78,8 @@ include("test_data_download.jl")
     include("beidou_b1c.jl")
     include("beidou_b2a.jl")
     include("beidou_b2b.jl")
+    # Every message type across a week crossover, on the transmit chains above.
+    include("week_crossover.jl")
 
     # v2 shared-utility deep-module tests (issue #36)
     include("storage.jl")

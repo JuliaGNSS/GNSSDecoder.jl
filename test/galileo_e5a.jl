@@ -118,6 +118,7 @@ end
     # Every value cross-checked against the Spirent text dump (word types 1-4).
     expected = GNSSDecoder.GalileoFNAVData(;
         WN = 1082,
+        time_of_week_at_last_WN = 259220,
         TOW = 259230,
         SVID = 21,
         t_0e = 259200.0,

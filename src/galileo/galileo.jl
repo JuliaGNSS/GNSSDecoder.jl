@@ -291,7 +291,7 @@ function galileo_ggto_offset(state::GNSSDecoderState, target::TimeSystem)
         0.0,
         t_0G,
         WN_0G,
-        data.WN,
+        stamped_week(data),
         GALILEO_GGTO_WN_MODULUS,
     )
 end

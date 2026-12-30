@@ -53,6 +53,7 @@ by π), as in [`GalileoINAVData`](@ref GNSSDecoder.GalileoINAVData).
 # Galileo System Time (GST) Fields
 
   - `WN::Int64`: Week Number (0-4095)
+  - `time_of_week_at_last_WN::Int64`: The `TOW` broadcast with `WN` (page types 1-3; seconds)
   - `TOW::Int64`: Time of Week at the start of the page (seconds, 0-604799)
 
 # Satellite Identification (Page Type 1)
@@ -162,6 +163,7 @@ allocations) and §5.1, Tables 67-87 (the parameter definitions and scale factor
 """
 Base.@kwdef struct GalileoFNAVData <: AbstractGalileoEphemerisData
     WN::Union{Nothing,Int64} = nothing
+    time_of_week_at_last_WN::Union{Nothing,Int64} = nothing
     TOW::Union{Nothing,Int64} = nothing
 
     SVID::Union{Nothing,Int} = nothing
@@ -231,6 +233,7 @@ end
 @inline function GalileoFNAVData(
     data::GalileoFNAVData;
     WN = data.WN,
+    time_of_week_at_last_WN = data.time_of_week_at_last_WN,
     TOW = data.TOW,
     SVID = data.SVID,
     t_0e = data.t_0e,
@@ -287,6 +290,7 @@ end
 )
     GalileoFNAVData(
         WN,
+        time_of_week_at_last_WN,
         TOW,
         SVID,
         t_0e,
@@ -361,7 +365,7 @@ end
 get_broadcast_time_of_week(data::GalileoFNAVData) = data.TOW
 
 # F/NAV's week number is 12 bits from GST's 1999 origin, absolute until 2078.
-get_broadcast_week(data::GalileoFNAVData; approximate_year::Integer) = data.WN
+get_broadcast_week(data::GalileoFNAVData; approximate_year::Integer) = stamped_week(data)
 
 # F/NAV's clock is for the E1/E5a pair.
 function get_group_delay(
@@ -552,7 +556,8 @@ Reset the Galileo E5a decoder state after a signal loss or reacquisition.
 
 Clears the soft-bit buffer and time-of-week (TOW) but keeps other decoded ephemeris
 and clock data in `raw_data`, as for E1B. `WN` is intentionally not reset (broadcast
-less often than TOW).
+less often than TOW), so after an outage of more than a week it can be wrong until page
+type 1, 2 or 3 is decoded again.
 """
 function reset_decoder_state!(state::GNSSDecoderState{<:GalileoFNAVData})
     empty!(state.cache.soft_buffer)
@@ -721,6 +726,7 @@ function decode_sync_unit(state::GNSSDecoderState{<:GalileoFNAVData}, ::Bool)
                 E5a_SHS,
                 E5a_DVS,
                 WN,
+                time_of_week_at_last_WN = TOW,
                 TOW,
                 num_pages_since_last_TOW = 1,
                 num_bits_since_time_reference_at_last_TOW = TOW_anchor,
@@ -750,6 +756,7 @@ function decode_sync_unit(state::GNSSDecoderState{<:GalileoFNAVData}, ::Bool)
                 Ω_0,
                 i_dot,
                 WN,
+                time_of_week_at_last_WN = TOW,
                 TOW,
                 num_pages_since_last_TOW = 1,
                 num_bits_since_time_reference_at_last_TOW = TOW_anchor,
@@ -783,6 +790,7 @@ function decode_sync_unit(state::GNSSDecoderState{<:GalileoFNAVData}, ::Bool)
                 C_rs,
                 t_0e,
                 WN,
+                time_of_week_at_last_WN = TOW,
                 TOW,
                 num_pages_since_last_TOW = 1,
                 num_bits_since_time_reference_at_last_TOW = TOW_anchor,

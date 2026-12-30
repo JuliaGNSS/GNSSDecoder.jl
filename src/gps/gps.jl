@@ -48,7 +48,7 @@ function gps_ggto_offset(state::GNSSDecoderState, target::TimeSystem)
         A_2GGTO,
         t_GGTO,
         WN_GGTO,
-        data.WN,
+        stamped_week(data),
         GPS_GGTO_WN_MODULUS,
     )
 end
