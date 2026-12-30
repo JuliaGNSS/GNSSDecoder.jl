@@ -121,17 +121,13 @@ const E6B_GENERATOR_MATRIX = rs_systematic_generator_matrix(
 )
 """
 A Message ID must be completed within 150 s or its pages are discarded
-(ICD §6.4.1), counted here in *accepted* C/NAV pages.
+(ICD §6.4.1). Message IDs are reused, and the RS erasure decode has no redundancy left to
+detect a page of another message, so an old page would corrupt a newer message.
 
-One page is one second, so on an unbroken stream the counts agree. The clock is
-`GalileoE6BCache.page_counter`, which only advances on a page that passed sync and
-CRC-24Q, so lost pages stretch the window beyond 150 s of wall time. Deliberate
-approximation: a symbol-domain decoder has no notion of "now", and keeping pages
-costs at worst a stale reassembly, whereas dropping them would lose recoverable
-messages on every fade. `reset_decoder_state` clears the store outright, since an
-outage is where the approximation is badly wrong.
+Counted in received symbols, so the time runs on through a fade that loses the pages, but
+not while no symbols arrive.
 """
-const E6B_MESSAGE_TIMEOUT_PAGES = 150
+const E6B_MESSAGE_TIMEOUT_SYMBOLS = 150 * E6B_PAGE_SYMBOLS  # one page is one second
 
 """
 Validity Interval Index → validity interval in seconds (ICD Table 23). Index 15
@@ -1009,7 +1005,7 @@ mutable struct GalileoHASPageGroup
     """
     MS::Int
     """
-    Value of the cache's page counter when this group was opened, for the 150 s timeout
+    Value of the cache's symbol counter when this group was opened, for the 150 s timeout
     """
     opened_at::Int
     """
@@ -1047,12 +1043,10 @@ end
 # Mutable, so the default `==` is reference equality; without this, two decoders fed
 # the same stream would compare unequal while either holds a partial message.
 # `GalileoE6BCache` compares its page store by value. Only the filled rows of `octets`
-# are compared: the rest is leftover from earlier messages.
+# are compared: the rest is leftover from earlier messages. `opened_at` is left to
+# `e6b_ages_equal`, which has the symbol counter it refers to.
 function Base.:(==)(a::GalileoHASPageGroup, b::GalileoHASPageGroup)
-    a.MT == b.MT &&
-    a.MS == b.MS &&
-    a.opened_at == b.opened_at &&
-    a.page_ids == b.page_ids || return false
+    a.MT == b.MT && a.MS == b.MS && a.page_ids == b.page_ids || return false
     for j = 1:E6B_OCTETS_PER_PAGE, i = 1:length(a.page_ids)
         a.octets[i, j] == b.octets[i, j] || return false
     end
@@ -1119,7 +1113,7 @@ mutable struct GalileoHASPendingMessage
     """
     MS::Int
     """
-    Value of the cache's page counter when the message was held, for the timeout
+    Value of the cache's symbol counter when the message was held, for the timeout
     """
     opened_at::Int
     """
@@ -1138,13 +1132,11 @@ GalileoHASPendingMessage() =
     GalileoHASPendingMessage(0, 0, 0, 0, 0, zeros(UInt8, E6B_MAX_MESSAGE_OCTETS))
 
 # Mutable, so the default struct `==` would be reference equality; only the
-# message's own octets count, the rest of the buffer is leftover.
+# message's own octets count, the rest of the buffer is leftover. `opened_at` is left to
+# `e6b_ages_equal`.
 function Base.:(==)(a::GalileoHASPendingMessage, b::GalileoHASPendingMessage)
-    a.MID == b.MID &&
-    a.MT == b.MT &&
-    a.MS == b.MS &&
-    a.opened_at == b.opened_at &&
-    a.num_octets == b.num_octets || return false
+    a.MID == b.MID && a.MT == b.MT && a.MS == b.MS && a.num_octets == b.num_octets ||
+        return false
     for i = 1:a.num_octets
         a.octets[i] == b.octets[i] || return false
     end
@@ -1322,9 +1314,9 @@ struct GalileoE6BCache <: AbstractGNSSCache
     """
     page_groups::GalileoHASPageStore
     """
-    Count of accepted C/NAV pages — one per second, the clock for the ICD's 150 s message timeout
+    Count of channel symbols received, 1000 per second: the clock for the ICD's 150 s message timeout
     """
-    page_counter::Base.RefValue{Int}
+    num_symbols::Base.RefValue{Int}
     """
     A completed message whose body needs a Mask ID not yet received, held for re-parsing
     (`nothing`, or the preallocated `held_message`)
@@ -1371,14 +1363,30 @@ GalileoE6BCache() = GalileoE6BCache(
 )
 
 # The Viterbi handle, FEC/RS/parse scratch and preallocated data storage are derived, not
-# state, and are excluded. The page store, page counter and held orphan are in-flight
-# state and are compared (as `GalileoINAVCache` and `BeiDouDNAVCache` do for theirs);
-# otherwise a cache holding 31 of 32 pages would equal an empty one.
+# state, and are excluded. The page store and held orphan are in-flight state and are
+# compared (as `GalileoINAVCache` and `BeiDouDNAVCache` do for theirs); otherwise a cache
+# holding 31 of 32 pages would equal an empty one. The symbol count matters only as their
+# age.
 function Base.:(==)(a::GalileoE6BCache, b::GalileoE6BCache)
     deques_equal(a.soft_buffer, b.soft_buffer) &&
         a.page_groups == b.page_groups &&
-        a.page_counter[] == b.page_counter[] &&
-        a.pending_message[] == b.pending_message[]
+        a.pending_message[] == b.pending_message[] &&
+        e6b_ages_equal(a, b)
+end
+
+# Whether the page groups and held message, already found equal, are also equally old.
+function e6b_ages_equal(a::GalileoE6BCache, b::GalileoE6BCache)
+    offset = a.num_symbols[] - b.num_symbols[]
+    held_a, held_b = a.pending_message[], b.pending_message[]
+    if !isnothing(held_a) && !isnothing(held_b)
+        held_a.opened_at - held_b.opened_at == offset || return false
+    end
+    for MID = 0:(E6B_NUM_MESSAGE_IDS-1)
+        haskey(a.page_groups, MID) || continue
+        a.page_groups[MID].opened_at - b.page_groups[MID].opened_at == offset ||
+            return false
+    end
+    return true
 end
 
 # ---- Decoder state -----------------------------------------------------------
@@ -1461,8 +1469,8 @@ published correction blocks. The received masks in `raw_data` are kept: they cha
 only when the corrected satellite/signal set changes, so a clock-only message can be
 parsed right after reacquisition.
 
-The page store is cleared deliberately: the 150 s timeout is counted in received
-pages, so after a long outage stale pages would look fresh.
+The page store is cleared because its 150 s timeout is counted in received symbols, so
+after an outage without symbols stale pages would look fresh.
 
 In place: the buffer and page store are emptied and the held message is dropped; the
 preallocated containers stay in the cache. Allocates nothing.
@@ -1507,6 +1515,12 @@ function reset_decoder_state!(state::GNSSDecoderState{<:GalileoE6BData}, prn::In
         num_bits_since_time_reference = nothing,
         is_polarity_inverted = false,
     )
+end
+
+# Count every channel symbol: the message timeout runs on it.
+function count_symbols!(state::GNSSDecoderState{<:GalileoE6BData}, num_symbols::Int)
+    state.cache.num_symbols[] += num_symbols
+    return state
 end
 
 # No `packed_buffer_type` method: E6-B overrides `try_sync` and reads the sync bits from
@@ -2226,20 +2240,18 @@ end
 Drop the in-flight state that has aged past the ICD's 150 s limit (§6.4.1): page
 groups that never completed, and a held orphan message whose mask never arrived.
 
-The clock is the count of accepted pages (see `E6B_MESSAGE_TIMEOUT_PAGES` for why
-this is an approximation). The orphan is worth keeping only because a mask is due
-within a few messages; past the timeout its corrections have outlived their validity
-intervals, so publishing them on a late mask would be worse than dropping them.
+The orphan is worth keeping only because a mask is due within a few messages; past the
+timeout its corrections have outlived their validity intervals.
 """
 function e6b_expire_stale!(cache::GalileoE6BCache)
-    now = cache.page_counter[]
+    now = cache.num_symbols[]
     held = cache.pending_message[]
-    if !isnothing(held) && now - held.opened_at >= E6B_MESSAGE_TIMEOUT_PAGES
+    if !isnothing(held) && now - held.opened_at >= E6B_MESSAGE_TIMEOUT_SYMBOLS
         cache.pending_message[] = nothing
     end
     groups = cache.page_groups
     for MID = 0:(E6B_NUM_MESSAGE_IDS-1)
-        if haskey(groups, MID) && now - groups[MID].opened_at >= E6B_MESSAGE_TIMEOUT_PAGES
+        if haskey(groups, MID) && now - groups[MID].opened_at >= E6B_MESSAGE_TIMEOUT_SYMBOLS
             unset!(groups, MID)
         end
     end
@@ -2269,7 +2281,7 @@ function e6b_collect_page!(
         group = groups[MID]
     else
         # Every slot owns a preallocated group, occupied or not.
-        group = e6b_reopen_group!(groups.values[MID+1], MT, MS, cache.page_counter[])
+        group = e6b_reopen_group!(groups.values[MID+1], MT, MS, cache.num_symbols[])
         set!(groups, MID, group)
     end
     page_id in group.page_ids && return nothing
@@ -2304,7 +2316,6 @@ Pages are dropped, before reaching the store, when
 function decode_sync_unit(state::GNSSDecoderState{<:GalileoE6BData}, sync::GalileoE6BSync)
     cache = state.cache
     page = sync.page
-    cache.page_counter[] += 1
     e6b_expire_stale!(cache)
     # Every page here passed sync and CRC-24Q, so it re-arms the time-reference counter
     # whatever its contents; otherwise the field would stay `nothing` forever, since
@@ -2379,7 +2390,7 @@ function e6b_hold_message!(
     held.MID = MID
     held.MT = MT
     held.MS = MS
-    held.opened_at = cache.page_counter[]
+    held.opened_at = cache.num_symbols[]
     held.num_octets = num_octets
     copyto!(held.octets, 1, cache.message_octets, 1, num_octets)
     cache.pending_message[] = held

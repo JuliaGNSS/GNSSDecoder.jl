@@ -1134,8 +1134,8 @@ function push_until_sync!(
 end
 
 # Count `num_symbols` symbols pushed onto the soft buffer, once per batch rather than per
-# symbol so the push loop stays a tight loop. A no-op unless a signal dates its words by
-# the symbols received.
+# symbol so the push loop stays a tight loop. A no-op unless a signal keeps time by the
+# symbols received.
 count_symbols!(state::GNSSDecoderState, num_symbols::Int) = state
 
 # Split on the counter being set so each rebuild has a concretely typed keyword (a `Union`
@@ -1196,6 +1196,13 @@ switch between D1 and D2 formats and symbol rates, and B1C syncs on the new sate
 code word. Galileo E6-B retains its HAS assembly, masks and corrections, which belong to
 the shared service (messages can be assembled from pages of any satellite); it clears only
 the channel's soft-bit buffer, time counter and polarity.
+
+!!! note "Galileo E6-B after a gap"
+
+    After more than a few seconds without symbols, call `reset_decoder_state!(state)` first.
+    It drops the unfinished HAS messages and the corrections but keeps the masks. The
+    decoder cannot see such a gap, so it could combine old pages with those of a newer
+    message into wrong corrections.
 
 As with [`decode!`](@ref), use the return value as the live decoder and not `state`.
 """
