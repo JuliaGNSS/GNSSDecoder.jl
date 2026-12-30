@@ -10,7 +10,7 @@ still run the decode and check its result).
 const CHECK_ALLOCATIONS = VERSION >= v"1.11"
 
 """
-    decode_allocations(make_state, symbols) -> NamedTuple
+    decode_allocations(make_state, symbols; reset! = reset_decoder_state!) -> NamedTuple
 
 Bytes `decode!` allocates when it runs `symbols` through a decoder state from
 `make_state()`, measured three ways, once the call has been compiled:
@@ -19,24 +19,38 @@ Bytes `decode!` allocates when it runs `symbols` through a decoder state from
     preallocated storage (first almanac, first promotion to `data`, ...) runs;
   - `warm`: the same stream a second time on the state the first pass returned,
     so every overwrite of an already-populated store runs;
-  - `reset`: `reset_decoder_state!` on that state, then the stream once more.
+  - `reset`: `reset!` on that state, then the stream once more. BeiDou D1/D2 needs
+    [`restart_decoder_state!`](@ref) to publish data again.
 
 All three must be zero for the decoder to be allocation-free. Each count is
 taken inside this function (not at global scope), so it measures `decode!`
 alone.
 """
-function decode_allocations(make_state, symbols::Vector{Float32})
+function decode_allocations(
+    make_state,
+    symbols::Vector{Float32};
+    reset! = reset_decoder_state!,
+)
     n = length(symbols)
     # Compile every path first, including the reset.
     warmup = decode!(make_state(), symbols, n)
-    warmup = decode!(reset_decoder_state!(decode!(warmup, symbols, n)), symbols, n)
+    warmup = decode!(reset!(decode!(warmup, symbols, n)), symbols, n)
 
     state = make_state()
     fresh = @allocated(state = decode!(state, symbols, n))
     warm = @allocated(state = decode!(state, symbols, n))
-    reset = @allocated(state = decode!(reset_decoder_state!(state), symbols, n))
+    reset = @allocated(state = decode!(reset!(state), symbols, n))
     return (; fresh, warm, reset, state)
 end
+
+"""
+    restart_decoder_state!(state) -> GNSSDecoderState
+
+Reset `state` to decode the same satellite's symbols from an earlier time, for which the
+one-argument `reset_decoder_state!` is not meant: the repetition voting of BeiDou D1/D2
+would take the earlier time of week to be a week later and its `WN` to be wrong.
+"""
+restart_decoder_state!(state) = reset_decoder_state!(state, state.prn)
 
 """
     copy_decode_allocations(make_state, symbols) -> Int
