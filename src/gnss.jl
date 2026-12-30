@@ -555,13 +555,15 @@ It can be one more than the broadcast week number `data.WN`. The time of week up
 every message but `WN` only with the messages that carry it, and on GPS the time of week
 is the start of the *next* message, so the last message of a week pairs the old `WN` with
 time 0. The decoder keeps the time of week each `WN` belongs to: a time of week before it
-is in the following week.
+is in the following week. It is the field `time_of_week_at_last_WN`, on BeiDou B2a
+`SOW_mt10`.
 
 !!! note
 
     Whole weeks without a decoded `WN` leave no trace in the time of week. If `WN` was
     last decoded more than a week ago, as after a [`reset_decoder_state!`](@ref) that
-    followed such an outage, the week can be wrong until `WN` is decoded again.
+    followed such an outage, the week can be wrong until `WN` is decoded again. So can it
+    after a step back in time, which looks like the start of the next week.
 
 GNSSSignals' `get_week_start_epoch` answers for a decoder state, so the broadcast week and
 time of week date an instant on TAI:
@@ -1169,6 +1171,12 @@ holds (the soft-bit buffer is emptied), and return the reset state. Allocates no
 What is reset (the time of week, the validated `data`) and what is kept for fast recovery
 is per signal, documented on each signal's method. As with [`decode!`](@ref), use the
 return value as the live decoder and not `state`.
+
+Time must run forward across this reset: the data it keeps is taken to be from the past, so
+after a step back [`get_broadcast_week`](@ref) can be one week too high until the week number
+is decoded again. To decode earlier data or another recording, use
+`reset_decoder_state!(state, state.prn)`, which keeps nothing of the satellite, or on Galileo
+E6-B, where that keeps the HAS data, a new decoder.
 """
 function reset_decoder_state! end
 
