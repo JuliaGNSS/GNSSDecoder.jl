@@ -157,7 +157,6 @@ end
     # sync → 123×8 deinterleave → Viterbi → CRC → header → encoded-page octets.
     decoder = GalileoE6BDecoderState(1)
     decoder = e6b_decode_stream(decoder, e6b_symbol_stream([bits]))
-    @test decoder.cache.page_counter[] == 1
     # MS = 16, so one page cannot complete the message; it must be held.
     groups = decoder.cache.page_groups
     @test haskey(groups, HAS_SAMPLE_PAGE_HEADER.MID)
@@ -257,7 +256,6 @@ end
     decoder = GalileoE6BDecoderState(1)
     pages = e6b_example_pages(HAS_EXAMPLE_1)
     decoder = e6b_decode_stream(decoder, e6b_symbol_stream(pages))
-    @test decoder.cache.page_counter[] == 16
     # A completed message clears its page group.
     @test isempty(decoder.cache.page_groups)
     @test decoder.raw_data.HASS == GNSSDecoder.has_operational_mode
@@ -410,7 +408,6 @@ end
         e6b_decode_stream(decoder, e6b_symbol_stream(e6b_example_pages(HAS_EXAMPLE_1)))
     decoder =
         e6b_decode_stream(decoder, e6b_symbol_stream(e6b_example_pages(HAS_EXAMPLE_2)))
-    @test decoder.cache.page_counter[] == 18
 
     message = decoder.data.message
     @test message.message_id == 27
@@ -721,6 +718,20 @@ end
     @test partial.cache.page_groups == twin.cache.page_groups
     @test partial.cache == twin.cache
     @test partial == twin
+
+    # The symbol count matters only as the age of what is in flight: a page group
+    # (example 1, incomplete) or a message waiting for its mask (example 2).
+    noise(n) = decode!(GalileoE6BDecoderState(1), ones(Float32, n))
+    @test noise(5000) == noise(5001)
+    for pages in (e6b_example_pages(HAS_EXAMPLE_1)[1:14], e6b_example_pages(HAS_EXAMPLE_2))
+        symbols = e6b_symbol_stream(pages)
+        early, late = e6b_decode_stream.((noise(5000), noise(5001)), Ref(symbols))
+        @test early.cache.num_symbols[] != late.cache.num_symbols[]
+        @test early == late
+        # One more symbol since the pages, and the same symbols buffered.
+        late.cache.num_symbols[] += 1
+        @test early != late
+    end
 end
 
 @testset "Galileo E6-B page acceptance rules" begin
@@ -731,8 +742,8 @@ end
         decoder = GalileoE6BDecoderState(1)
         dummy = e6b_page_bits(0xAF3BC3, octets)
         decoder = e6b_decode_stream(decoder, e6b_symbol_stream([dummy, dummy]))
-        # Received and counted (they are seconds of signal), but never stored.
-        @test decoder.cache.page_counter[] == 2
+        # Received (they anchor the time reference), but never stored.
+        @test decoder.num_bits_since_time_reference == decoder.constants.preamble_length
         @test isempty(decoder.cache.page_groups)
         @test isnothing(decoder.raw_data.HASS)
     end
@@ -750,7 +761,7 @@ end
                 decoder,
                 e6b_symbol_stream([e6b_page_bits(header, octets)]),
             )
-            @test decoder.cache.page_counter[] == 1
+            @test decoder.num_bits_since_time_reference == decoder.constants.preamble_length
             @test isempty(decoder.cache.page_groups)
             # The status is still read from a structurally valid page.
             @test decoder.raw_data.HASS == GNSSDecoder.has_operational_mode
@@ -807,6 +818,22 @@ end
         decoder = e6b_decode_stream(decoder, e6b_symbol_stream([dummy]))
         @test isempty(decoder.cache.page_groups)
     end
+
+    @testset "seconds without a valid page count towards the 150 s" begin
+        page = e6b_page_bits(
+            e6b_header(; has_status = 1, MT = 1, MID = 3, MS = 3, page_id = 40),
+            octets,
+        )
+        dummy = e6b_page_bits(0xAF3BC3, octets)
+        for (faded_seconds, is_kept) in ((148, true), (149, false))
+            decoder =
+                e6b_decode_stream(GalileoE6BDecoderState(1), e6b_symbol_stream([page]))
+            # Constant symbols never match the sync pattern.
+            decoder = e6b_decode_stream(decoder, ones(Float32, 1000 * faded_seconds))
+            decoder = e6b_decode_stream(decoder, e6b_symbol_stream([dummy]))
+            @test haskey(decoder.cache.page_groups, 3) == is_kept
+        end
+    end
 end
 
 @testset "Galileo E6-B HAS status 'do not use' discards everything" begin
@@ -855,8 +882,7 @@ end
     @test haskey(decoder.cache.page_groups, 9)
 
     decoder = reset_decoder_state!(decoder)
-    # In-flight pages go: their 150 s timeout is counted in received pages, so
-    # they would otherwise look fresh forever across an outage.
+    # In-flight pages go: they would look fresh after an outage without symbols.
     @test isempty(decoder.cache.page_groups)
     @test isempty(decoder.cache.soft_buffer)
     @test isnothing(decoder.num_bits_since_time_reference)
@@ -877,12 +903,12 @@ end
         e6b_decode_stream(GalileoE6BDecoderState(1), e6b_symbol_stream(pages[1:(end-1)]))
     MID = HAS_EXAMPLE_1.MID
     @test length(decoder.cache.page_groups[MID].page_ids) == length(pages) - 1
-    old_counter = decoder.cache.page_counter[]
+    num_symbols = decoder.cache.num_symbols[]
     masks = decoder.raw_data.masks
 
     decoder = reset_decoder_state!(decoder, 2)
     @test decoder.prn == 2
-    @test decoder.cache.page_counter[] == old_counter
+    @test decoder.cache.num_symbols[] == num_symbols
     @test isempty(decoder.cache.soft_buffer)
     @test isnothing(decoder.num_bits_since_time_reference)
     @test !decoder.is_polarity_inverted
@@ -911,6 +937,21 @@ end
         e6b_decode_stream(pending, e6b_symbol_stream(e6b_example_pages(HAS_EXAMPLE_1)))
     @test isnothing(pending.cache.pending_message[])
     @test !isnothing(pending.data.clock_corrections)
+end
+
+@testset "Galileo E6-B PRN handover after a gap" begin
+    # Resetting before the handover drops the unfinished message but keeps the masks.
+    pages = e6b_example_pages(HAS_EXAMPLE_1)
+    decoder = e6b_decode_stream(GalileoE6BDecoderState(1), e6b_symbol_stream(pages))
+    decoder = e6b_decode_stream(decoder, e6b_symbol_stream(pages[1:(end-1)]))
+    @test haskey(decoder.cache.page_groups, HAS_EXAMPLE_1.MID)
+
+    decoder = reset_decoder_state!(reset_decoder_state!(decoder), 2)
+    @test decoder.prn == 2
+    @test isempty(decoder.cache.page_groups)
+    @test haskey(decoder.raw_data.masks, 4)
+    decoder = e6b_decode_stream(decoder, e6b_symbol_stream(pages[end:end]))
+    @test isnothing(decoder.data.message)
 end
 
 @testset "Galileo E6-B decode! is allocation-free" begin
