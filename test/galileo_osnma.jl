@@ -244,10 +244,10 @@ end
 
 @testset "Galileo OSNMA: a reset across a week boundary" begin
     # Reset after the subframe GST_SF 345600, and let the decoder keep a week number one
-    # week old, as after an outage that spanned the start of WN 1248. The first word to
-    # broadcast a time of week, word type 6 at TOW 345635, has no week number and dates
-    # the words by the stale one; word type 5 at TOW 345657 broadcasts WN 1248, which wins
-    # over the count, so the subframe GST_SF 345660 is dated in the right week.
+    # week old, as after an outage of a week. The first word to broadcast a time of week,
+    # word type 6 at TOW 345635, has no week number and dates the words by the stale one;
+    # word type 5 at TOW 345657 broadcasts WN 1248, which wins over the count, so the
+    # subframe GST_SF 345660 is dated in the right week.
     split = 345631 - OSNMA_E02_FIRST_TOW
     state, _, _ = decode_osnma_records(GalileoE1BDecoderState(2), OSNMA_E02_PARTS[1:split])
     @test state.raw_data.WN == 1248

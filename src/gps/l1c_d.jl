@@ -252,6 +252,8 @@ radians (times π); all fields are `Union{Nothing,…}` until first decoded.
   - `ITOW::Int64`: Interval time of week — number of two-hour epochs since the
     start of the week (subframe 2 bits 14-21).
   - `WN::Int64`: Transmission week number, modulo-8192 (subframe 2 bits 1-13).
+  - `time_of_week_at_last_WN::Int64`: Time of week at the start of the frame `WN` was
+    decoded from (seconds).
   - `t_op::Int64`: CEI data sequence propagation time of week (seconds). Distinct
     from `t_op_D` of `GPSL1C_DDifferentialCorrection`, the DC data predict time of week.
 
@@ -365,6 +367,7 @@ Base.@kwdef struct GPSCNAV2Data <: AbstractGPSCNAVData
     TOI::Union{Nothing,Int} = nothing
     ITOW::Union{Nothing,Int64} = nothing
     WN::Union{Nothing,Int64} = nothing
+    time_of_week_at_last_WN::Union{Nothing,Int64} = nothing
     t_op::Union{Nothing,Int64} = nothing
 
     l1c_health::Union{Nothing,Bool} = nothing
@@ -471,6 +474,7 @@ const CNAV2_LSF_WN_MODULUS = 8192
     TOI = data.TOI,
     ITOW = data.ITOW,
     WN = data.WN,
+    time_of_week_at_last_WN = data.time_of_week_at_last_WN,
     t_op = data.t_op,
     l1c_health = data.l1c_health,
     URA_ED_index = data.URA_ED_index,
@@ -549,6 +553,7 @@ const CNAV2_LSF_WN_MODULUS = 8192
         TOI,
         ITOW,
         WN,
+        time_of_week_at_last_WN,
         t_op,
         l1c_health,
         URA_ED_index,
@@ -742,21 +747,21 @@ period represented by ITOW count in the subframe 2 of the *next* 18-second frame
 (range 0–399): the frame broadcasting `TOI = 0` is the last of the old interval, so
 its own `ITOW` is one interval behind. Without the carry, one frame in 400 would stamp
 a time two hours in the past. At the week crossover (`ITOW = 83`, `TOI = 0`) the result
-wraps to second 0 of the *following* week while the paired `WN` is still the old week; a
-consumer combining it with `WN` inherits that one-frame-per-week
-ambiguity, also the ICD's.
+wraps to second 0 of the *following* week while the paired `WN` is still the old week;
+[`get_broadcast_week`](@ref) returns the week this time falls in.
 """
 function get_broadcast_time_of_week(data::GPSCNAV2Data)
     (isnothing(data.ITOW) || isnothing(data.TOI)) && return nothing
-    itow = Int(data.ITOW) + (data.TOI == 0)
-    return mod(
-        itow * L1C_D_ITOW_SECONDS + Int(data.TOI) * L1C_D_FRAME_SECONDS,
-        SECONDS_PER_WEEK,
-    )
+    return cnav2_time_of_week(Int(data.ITOW), Int(data.TOI))
 end
 
+cnav2_time_of_week(ITOW::Int, TOI::Int) = mod(
+    (ITOW + (TOI == 0)) * L1C_D_ITOW_SECONDS + TOI * L1C_D_FRAME_SECONDS,
+    SECONDS_PER_WEEK,
+)
+
 # CNAV-2's week number is 13 bits, absolute until 2137.
-get_broadcast_week(data::GPSCNAV2Data; approximate_year::Integer) = data.WN
+get_broadcast_week(data::GPSCNAV2Data; approximate_year::Integer) = stamped_week(data)
 
 # CNAV-2 carries the full L1 ISC set: L1C-D, L1C-P or C/A, each against T_GD.
 get_group_delay(state::GNSSDecoderState{<:GPSCNAV2Data}, ::GPSL1C_D) =
@@ -847,7 +852,9 @@ Reset the GPS L1C-D decoder state after a signal loss or reacquisition.
 Clears the sync state (soft buffer emptied in place, `TOI` and `ITOW` dropped) and the
 validated data, keeping the long-lived ephemeris/clock fields in `raw_data` so a
 `GNSSReceiver` can reuse the satellite after reacquisition without re-decoding
-subframe 2. Same semantics as the GPS L1 C/A and Galileo E1B decoders.
+subframe 2. Same semantics as the GPS L1 C/A and Galileo E1B decoders, except that the
+week number is never out of date afterwards: `data` waits for `ITOW`, which arrives with
+a new `WN`.
 
 # Arguments
 
@@ -949,8 +956,8 @@ function decode_sync_unit(state::GNSSDecoderState{<:GPSCNAV2Data}, sync::BCHToiS
     # (`TOI = 0` still carries the old one; see `get_broadcast_time_of_week`), so carry
     # the interval across here, or a noisy subframe 2 from then on promotes a time of
     # week exactly 7200 s low. A later decoded subframe 2 overwrites it either way.
-    # Continuity above makes `prev_toi == 0` here. The week crossover (ITOW 83 → 0 while
-    # `WN` awaits its subframe 2) has the same one-frame ambiguity as every WN signal.
+    # Continuity above makes `prev_toi == 0` here. At the week crossover (ITOW 83 → 0)
+    # `WN` awaits its subframe 2 and `stamped_week` carries it.
     ITOW = state.raw_data.ITOW
     if !isnothing(prev_toi) && TOI == 1 && !isnothing(ITOW)
         ITOW = (ITOW + 1) % L1C_D_ITOW_RANGE
@@ -1059,9 +1066,13 @@ function decode_subframe2(state::GNSSDecoderState{<:GPSCNAV2Data}, sf2_symbols)
     integrity_status_flag = get_bit(word, word_length, 566)
     WN_op = Int(get_bits(word, word_length, 567, 8))
 
+    # `WN` counts the week this frame starts in (IS-GPS-800J §3.5.3.1, as `ITOW`), one
+    # frame before the epoch the TOI stamps.
+    next_frame = cnav2_time_of_week(ITOW, something(state.raw_data.TOI))
     raw = GPSCNAV2Data(
         state.raw_data;
         WN,
+        time_of_week_at_last_WN = mod(next_frame - L1C_D_FRAME_SECONDS, SECONDS_PER_WEEK),
         ITOW,
         t_op,
         l1c_health,

@@ -94,10 +94,9 @@ resolved, or `nothing` until they and the decoder's week are decoded.
 Every message here truncates the reference week (the ICDs' `WN_t`, `WN_ot` or `WN_0t`):
 GPS LNAV and Galileo to 8 bits, GPS CNAV, CNAV-2 and BeiDou B-CNAV to 13. It is lifted
 to the week nearest the decoder's own [`get_broadcast_week`](@ref), so a reference epoch
-a few days into the next week, while the decoded week still lags, lands in the next week
-rather than a modulus of weeks back. `approximate_year` is passed on to
-[`get_broadcast_week`](@ref), where it resolves the 1024-week rollover on GPS L1 C/A; it
-is ignored elsewhere.
+a few days into the next week lands in the next week rather than a modulus of weeks back.
+`approximate_year` is passed on to [`get_broadcast_week`](@ref), where it resolves the
+1024-week rollover on GPS L1 C/A; it is ignored elsewhere.
 
 BeiDou D1/D2 reports its UTC set without a reference epoch (see [`UTCParameters`](@ref));
 Galileo E6-B broadcasts none and answers `nothing`.
@@ -159,11 +158,11 @@ It is the broadcast polynomial
 Δt = A_0 + A_1 * Δτ + A_2 * Δτ^2
 ```
 
-evaluated against the decoder's own week number `WN`. The reference week `WN_0` is sent
-truncated, not always to the width of `WN` (Galileo's `WN_0G` is 6 bits against a 12-bit
-`WN`), so it is lifted into the decoder's week numbering first and the caller needs only the
-time of week. `WN` is the decoded one, so right after a week crossover, until the message
-carrying it is decoded again, it can still be the previous week's. Galileo's GGTO has no
+evaluated against `WN`, the week of [`get_broadcast_time_of_week`](@ref). The reference
+week `WN_0` is sent truncated, not always to the width of `WN` (Galileo's `WN_0G` is 6 bits
+against a 12-bit `WN`), so it is lifted into the decoder's week numbering first and the
+caller needs only the time of week, relative to that same week as
+[`get_decoded_time_of_week`](@ref) returns it (it may exceed 604800). Galileo's GGTO has no
 quadratic term. BeiDou D1/D2's two-term offsets carry no reference epoch: their argument is
 the time of week itself (BDS-SIS-ICD-B1I-3.0 §5.2.4.19, `Δt_GPS = A_0GPS + A_1GPS · t_E`).
 
@@ -245,10 +244,10 @@ function get_broadcast_inter_system_time_offset(
     offset = inter_system_time_offset_parameters(state, target)
     isnothing(offset) && return nothing
     (; A_0, A_1, A_2, t_0, WN_0) = offset
-    # A resolved `WN_0` implies a decoded `WN`: the record is only built with one.
+    # A resolved `WN_0` implies a decoded week: the record is only built with one.
     Δτ =
         isnothing(t_0) || isnothing(WN_0) ? Float64(time_of_week) :
-        time_of_week - t_0 + SECONDS_PER_WEEK * (something(state.data.WN) - WN_0)
+        time_of_week - t_0 + SECONDS_PER_WEEK * (something(stamped_week(state.data)) - WN_0)
     return A_0 + A_1 * Δτ + A_2 * Δτ^2
 end
 

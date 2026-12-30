@@ -145,7 +145,7 @@ defines — so it is done here, once per signal, rather than in every consumer.
 |:---|:---|:---|
 | [`get_orbit_class`](@ref) | GEO / IGSO / MEO, as an [`OrbitClass`](@ref) | the signal cannot say — see the warning in its docstring |
 | [`get_broadcast_time_of_week`](@ref) | seconds of week at the epoch the message stamps | no time has been decoded and validated yet |
-| [`get_broadcast_week`](@ref) | absolute week number, the GPS L1 C/A rollover resolved | no week number has been decoded and validated yet |
+| [`get_broadcast_week`](@ref) | absolute number of the week that time falls in, the GPS L1 C/A rollover resolved | no week number has been decoded and validated yet |
 | [`get_broadcast_inter_system_time_offset`](@ref) | offset to another constellation's time system at a time of week, in seconds | this satellite is not broadcasting one for that target |
 | [`get_broadcast_inter_system_time_offset_epoch`](@ref) | the reference epoch that offset is extrapolated from, to judge its age by | no such offset, or one without a reference epoch (BeiDou D1/D2) |
 
@@ -172,8 +172,8 @@ t_gpst = t_bdt - Δt + scale_offset
 ```
 
 It evaluates the broadcast polynomial at the given time of week against the
-decoder's own week number, which the truncated reference week is resolved
-against, so a caller needs only the time of week.
+decoder's own week ([`get_broadcast_week`](@ref)'s), which the truncated reference week
+is resolved against, so a caller needs only the time of week.
 
 `Δt` comes from the coefficients as broadcast. Two time systems differ by the leap
 seconds between them plus a steering residual, and only the residual is on the

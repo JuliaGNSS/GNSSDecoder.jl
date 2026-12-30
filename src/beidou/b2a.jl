@@ -97,7 +97,7 @@ Base.@kwdef struct BeiDouCNAV2Data <: AbstractBeiDouCNAVData
     """
     SOW::Union{Nothing,Int64} = nothing
     """
-    BDT week number (MT10, §7.3)
+    BDT week number (MT10, §7.3), at the epoch `SOW_mt10` stamps
     """
     WN::Union{Nothing,Int64} = nothing
 
@@ -842,8 +842,11 @@ end
 # scaled at parse (§7.3, Table 7-2).
 get_broadcast_time_of_week(data::BeiDouCNAV2Data) = data.SOW
 
+# `WN` rides in message type 10, whose SOW is kept for the ephemeris pairing already.
+stamped_week(data::BeiDouCNAV2Data) = stamped_week(data.WN, data.SOW_mt10, data.SOW)
+
 # B-CNAV2's week number is 13 bits from BDT's 2006 origin, absolute until 2163.
-get_broadcast_week(data::BeiDouCNAV2Data; approximate_year::Integer) = data.WN
+get_broadcast_week(data::BeiDouCNAV2Data; approximate_year::Integer) = stamped_week(data)
 
 # As on B1C, but these terms ride in MT30 alone while the clock is in all of MT30-34, so
 # they are not gated and may be missing once the gate passes: then there is no group delay.

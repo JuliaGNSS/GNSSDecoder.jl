@@ -88,6 +88,8 @@ from the GPS LNAV message (IS-GPS-200N).
 # Subframe 1 - Clock Correction Parameters
 
   - `WN::Int64`: GPS week number (modulo 1024)
+  - `time_of_week_at_last_WN::Int`: Time of week at the start of the subframe `WN` was
+    decoded from (seconds; `nothing` if that subframe's `TOW` was not accepted)
   - `code_on_L2::Int64`: Code on L2 channel (0=invalid, 1=P-code, 2=C/A-code, 3=invalid)
   - `URA_index::Int64`: User Range Accuracy index, the raw 4-bit broadcast value
     (IS-GPS-200N 20.3.3.3.1.3, Table 20-I). Not converted to metres: the table maps
@@ -172,6 +174,7 @@ Base.@kwdef struct GPSLNAVData <: AbstractGPSData
     num_bits_since_time_reference_at_last_TOW::Union{Nothing,Int} = nothing
 
     WN::Union{Nothing,Int64} = nothing
+    time_of_week_at_last_WN::Union{Nothing,Int64} = nothing
     code_on_L2::Union{Nothing,Int64} = nothing
     URA_index::Union{Nothing,Int64} = nothing
     sv_health::Union{Nothing,Int64} = nothing
@@ -256,6 +259,7 @@ const LNAV_LSF_WN_MODULUS = 256
     anti_spoof_flag = data.anti_spoof_flag,
     num_bits_since_time_reference_at_last_TOW = data.num_bits_since_time_reference_at_last_TOW,
     WN = data.WN,
+    time_of_week_at_last_WN = data.time_of_week_at_last_WN,
     code_on_L2 = data.code_on_L2,
     URA_index = data.URA_index,
     sv_health = data.sv_health,
@@ -317,6 +321,7 @@ const LNAV_LSF_WN_MODULUS = 256
         anti_spoof_flag,
         num_bits_since_time_reference_at_last_TOW,
         WN,
+        time_of_week_at_last_WN,
         code_on_L2,
         URA_index,
         sv_health,
@@ -497,11 +502,14 @@ get_broadcast_time_of_week(data::GPSLNAVData) = data.TOW
 const LNAV_WN_MODULUS = 1024
 
 function get_broadcast_week(data::GPSLNAVData; approximate_year::Integer)
-    isnothing(data.WN) && return nothing
+    week = stamped_week(data)
+    isnothing(week) && return nothing
+    # Back to the 10 bits the next subframe 1 broadcasts: a week carried past 1023 is 0.
+    WN = mod(week, LNAV_WN_MODULUS)
     anchor = Date(approximate_year, 6, 30) - Date(DateTime(get_week_start_epoch(GPST(), 0)))
     weeks_at_anchor = Dates.value(anchor) ÷ 7
-    cycles = round(Int, (weeks_at_anchor - data.WN) / LNAV_WN_MODULUS)
-    return cycles * LNAV_WN_MODULUS + data.WN
+    cycles = round(Int, (weeks_at_anchor - WN) / LNAV_WN_MODULUS)
+    return cycles * LNAV_WN_MODULUS + WN
 end
 
 # LNAV has no inter-GNSS offset; GGTO is CNAV / CNAV-2 only (`gps/cnav.jl`, `gps/l1c_d.jl`).
@@ -590,8 +598,10 @@ data is validated again.
 
 !!! note
 
-    `WN` is deliberately not reset (it is only broadcast in subframe 1), so it may be
-    wrong briefly if a GPS week crossover occurs during an outage.
+    `WN` is deliberately not reset (it is only broadcast in subframe 1). It is kept with
+    the time of week it belongs to, so [`get_broadcast_week`](@ref) stays right across a
+    week crossover during an outage of less than a week. After a longer one it can be
+    wrong until subframe 1 is decoded again.
 
 # Arguments
 
@@ -740,6 +750,7 @@ const LNAV_MAX_TOW_COUNT = SECONDS_PER_WEEK ÷ 6 - 1
 
 # An LNAV subframe is 300 symbols (6 s at 50 bps).
 const LNAV_SYMBOLS_PER_SUBFRAME = 300
+const LNAV_SUBFRAME_SECONDS = 6
 
 # Fallback bound for the TOW continuity screen while the time-reference counter is not
 # running (before the first data promotion, after a reset): largest forward step in seconds
@@ -867,7 +878,21 @@ function decode_sync_unit(state::GNSSDecoderState{<:GPSLNAVData}, buffer)
                 @warn "Bad LNAV Data, SV-Health critical", sv_health
             end
 
-            GPSLNAVData(state.raw_data; WN, code_on_L2, URA_index, sv_health)
+            # `WN` counts the week this subframe starts in (IS-GPS-200N 20.3.3.3.1.1: the
+            # week at the start of the data set's transmission, and data sets cut over
+            # at the start of a week, 20.3.4.4); `TOW` is the start of the next one.
+            TOW = state.raw_data.TOW
+            time_of_week_at_last_WN =
+                TOW === nothing ? nothing :
+                mod(TOW - LNAV_SUBFRAME_SECONDS, SECONDS_PER_WEEK)
+            @split_nothing time_of_week_at_last_WN GPSLNAVData(
+                state.raw_data;
+                WN,
+                time_of_week_at_last_WN,
+                code_on_L2,
+                URA_index,
+                sv_health,
+            )
         end
 
         state = can_decode_two_words(state, buffer, 3, 8) do word3, word8, state
