@@ -690,6 +690,28 @@ function get_word(buffer, state::GNSSDecoderState{<:GPSLNAVData}, word_number::I
     UInt(word & (UInt(1) << UInt(state.constants.word_length) - UInt(1)))
 end
 
+# A second copy of the preamble can recur inside the TLM every 300 symbols.
+# Reject it before decoding or draining the subframe so the next symbol slides
+# the window by one. Only parity establishes alignment, independent of TOW.
+function try_sync(state::GNSSDecoderState{<:GPSLNAVData})
+    constants = state.constants
+    inverted = detect_preamble_pair(
+        soft_buffer(state),
+        constants.preamble,
+        constants.preamble_length,
+        constants.sync_unit_length,
+    )
+    isnothing(inverted) && return nothing
+
+    buffer = pack_buffer(state)
+    resolved = inverted ? ~buffer : buffer
+    tlm = get_word(resolved, state, 1)
+    check_gpsl1_parity(tlm) || return nothing
+    how = get_word(resolved, state, 2)
+    check_gpsl1_parity(how, get_bit(tlm, 30, 29), get_bit(tlm, 30, 30)) || return nothing
+    return buffer
+end
+
 function can_decode_word(
     decode_bits::Function,
     state::GNSSDecoderState,
