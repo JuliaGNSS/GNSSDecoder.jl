@@ -1,5 +1,12 @@
 # Changelog
 
+## [6.1.2](https://github.com/JuliaGNSS/GNSSDecoder.jl/compare/v6.1.1...v6.1.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* expire old Galileo E6-B pages across a fade ([a33b75e](https://github.com/JuliaGNSS/GNSSDecoder.jl/commit/a33b75e48e20bc01fc09f01f7ac777e71e556a86))
+
 ## [6.1.1](https://github.com/JuliaGNSS/GNSSDecoder.jl/compare/v6.1.0...v6.1.1) (2026-12-30)
 
 
