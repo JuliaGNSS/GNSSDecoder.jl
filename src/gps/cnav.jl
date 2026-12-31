@@ -319,7 +319,12 @@ these corrections must handle `nothing` (treat as 0).
 
   - `t_EOP::Int64`: EOP reference time of week (s).
   - `PM_X,PM_X_dot,PM_Y,PM_Y_dot::Float64`: polar-motion values/rates (arcsec, arcsec/day).
-  - `ΔUTGPS,ΔUTGPS_dot::Float64`: UT1-GPS difference (s) and rate (s/day).
+  - `ΔUTGPS,ΔUTGPS_dot::Float64`: UT1-GPS difference (s) and rate (s/day), as the
+    latest ICDs define them (from IS-GPS-200L and IS-GPS-705G, 2020). As of 2026-12-31,
+    no GPS satellite has been observed that appears to follow them: the satellites still
+    broadcast UT1-UTC at half the scale (IS-GPS-200K, IS-GPS-705F). Until that changes,
+    `ΔUTGPS` reads as twice UT1-UTC, a value below 2 s in magnitude where UT1-GPS is
+    about -18 s, and `ΔUTGPS / 2` is UT1-UTC. The scale of the rate is the same in both.
 
 # UTC (message type 33, Table 20-IX)
 
