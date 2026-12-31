@@ -326,7 +326,11 @@ every CRC-valid page, parsed or not.
     ID").
   - `t_EOP::Int64`: EOP reference time of week (s).
   - `PM_X,PM_X_dot,PM_Y,PM_Y_dot::Float64`: polar-motion values/rates.
-  - `ΔUTGPS,ΔUTGPS_dot::Float64`: UT1-GPS (UT1−GPST) difference and rate.
+  - `ΔUTGPS,ΔUTGPS_dot::Float64`: UT1-GPS (UT1−GPST) difference (s) and rate (s/day), as
+    the latest ICD defines them (from IS-GPS-800G, 2020). As of 2026-12-31, no GPS
+    satellite has been observed that appears to follow it: on CNAV the satellites still
+    broadcast UT1-UTC at half the scale, see [`GPSCNAVData`](@ref). Whether CNAV-2 does
+    the same has not been observed.
 
 ## Pages 3/4/5 — keyed dictionaries (`nothing` until first decoded)
 
