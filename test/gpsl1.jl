@@ -45,13 +45,13 @@ end
     @test constants.word_length == 30
     @test constants.sync_unit_length == 300
 
-    # Build a 308-symbol soft buffer: preamble | 292 zeros | preamble.
+    # The first subframe and the next preamble, including valid TLM and HOW parity.
     # Use the package's UInt320 directly to avoid promotion mismatches against
     # the Main.UInt320 created by `BitIntegers.@define_integers 320` above —
     # those have distinct identities even though both are 320-bit primitives.
     PUInt320 = GNSSDecoder.UInt320
     decoder = GPSL1CADecoderState(1)
-    raw_buffer = PUInt320(constants.preamble) << UInt(300) + PUInt320(constants.preamble)
+    raw_buffer = PUInt320(first(GPSL1DATA) >> (4000 - 308))
     foreach(s -> GNSSDecoder.push_soft_bit!(decoder, s), to_soft_symbols(raw_buffer, 308))
     @test GNSSDecoder.is_enough_buffered_symbols_to_decode(decoder) == true
     # try_sync returns the packed buffer on a match (or nothing), rather than
@@ -63,9 +63,19 @@ end
     @test state.is_polarity_inverted == false
     @test resolved_buffer == raw_buffer
 
+    # A bit error in either word leaves both preambles intact but rules out sync.
+    for bit in (9, 31)
+        corrupt = raw_buffer ⊻ (PUInt320(1) << (308 - bit))
+        candidate = GPSL1CADecoderState(1)
+        for sym in to_soft_symbols(corrupt, 308)
+            GNSSDecoder.push_soft_bit!(candidate, sym)
+        end
+        @test isnothing(GNSSDecoder.try_sync(candidate))
+    end
+
     # Inverted preamble: every bit flipped (180° polarity)
     decoder = GPSL1CADecoderState(1)
-    raw_buffer = PUInt320(~constants.preamble) << UInt(300) + PUInt320(~constants.preamble)
+    raw_buffer ⊻= (PUInt320(1) << 308) - PUInt320(1)
     foreach(s -> GNSSDecoder.push_soft_bit!(decoder, s), to_soft_symbols(raw_buffer, 308))
     buffer = GNSSDecoder.try_sync(decoder)
     @test buffer == raw_buffer
@@ -81,6 +91,22 @@ end
         PUInt320(constants.preamble) +
         PUInt320(1) << UInt(8)
     @test GNSSDecoder.get_word(buffer, decoder, 10) == 1
+end
+
+@testset "GPS L1 C/A recovers from a recurring false preamble (#110)" begin
+    # Subframes 5, 1, 2, 3 and the following preamble. The TLM in this recording
+    # repeats the preamble at bit 21 of every subframe. Start there, so the false
+    # pair is seen first and a whole-subframe drain would miss every real pair.
+    symbols = to_soft_symbols(first(GPSL1DATA), 4000)[1201:2408]
+    @test symbols[21:28] == symbols[321:328] == symbols[1:8]
+    for stream in (symbols, -symbols)
+        aligned = decode!(GPSL1CADecoderState(25), stream[301:end])
+        state = decode!(GPSL1CADecoderState(25), stream[21:328])
+        @test isnothing(state.raw_data.TOW)
+        state = decode!(state, stream[329:end])
+        @test is_sat_healthy(state)
+        @test state == aligned
+    end
 end
 
 @testset "GPS L1 C/A test data decoding" begin
@@ -627,6 +653,13 @@ end
     # rejected even though the word passes parity.
     state = GNSSDecoder.read_tlm_and_how_words(fresh, make_buffer(116459))
     @test isnothing(state.raw_data.TOW)
+
+    # A parity-valid HOW still establishes frame sync even when its TOW is rejected.
+    window = make_buffer(116459) | PUInt320(fresh.constants.preamble)
+    synced = decode!(GPSL1CADecoderState(1), to_soft_symbols(window, 308))
+    @test synced.raw_data.last_subframe_id == 1
+    @test isnothing(synced.raw_data.TOW)
+    @test GNSSDecoder.num_symbols_buffered(synced) == 8
 
     # Held TOW, time-reference counter not yet running (fallback tier): the following
     # subframe's TOW (+6 s) is accepted...
